@@ -4569,7 +4569,13 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
                      recv >= 0 ? nt_type(c->nt, recv) : "-",
                      recv >= 0 ? (int)comp_ntype(c, recv) : -1, ac);
     if (ac > 0 && av && n > 0 && (size_t)n < cap)
-      snprintf(msg + n, cap - (size_t)n, " arg0ty%d", (int)comp_ntype(c, av[0]));
+      n += snprintf(msg + n, cap - (size_t)n, " arg0ty%d", (int)comp_ntype(c, av[0]));
+    if (getenv("SP_REFUSE_SCOPE") && n > 0 && (size_t)n < cap) {
+      const Scope *sc = comp_scope_of(c, id);
+      snprintf(msg + n, cap - (size_t)n, " in %s%s%s (scope %d, entry %d, copy %d)",
+               sc && sc->class_id >= 0 ? class_ruby_name(c, sc->class_id) : "(top)", sc && sc->is_cmethod ? "." : "#",
+               sc && sc->name ? sc->name : "?", sc ? (int)(sc - c->scopes) : -1, sc ? (int)sc->entry : -1, sc ? (int)sc->is_extend_copy : -1);
+    }
   }
   /* The parser's stand-in for a Prism node kind it has no case for: the kind
      it carries and where it was written are what the user can act on, and
