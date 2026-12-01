@@ -136,6 +136,10 @@ typedef struct {
   int elab_mark, elab_swaps;
   int *elab_out, nelab_out, celab_out;   /* the nodes an open swap holds out of the tree */
   unsigned char elab_touched, elab_adopted, elab_built_open;
+  /* the nodes below elab_mark an edit touched or an appended node adopted, while they fit (elab_ids_full past
+     that, or for an edit that names no node): lr_points_extend passes over those inside a method body */
+  int *elab_ids, nelab_ids, celab_ids;
+  unsigned char elab_ids_full;
   int elab_open;
   /* The last NT_RENAME_LOG of the renames rename_version counts, by that
      count: the name each replaced and the one it set (nt_renames_spare). */

@@ -1072,11 +1072,25 @@ static const int *lr_par(Compiler *c, int tree) {
    the last extension), from the parts the build left (kd). A swap the table
    made and undid (nt_node_swap_arr) is no change of those nodes. 0 where
    the record must be built again. */
+/* Are the placed nodes an edit touched or an appended node adopted all inside a method body, none a call carrying a
+   block: elab_walk never enters a body, and the climb's elab_child reads there only a block-carrying call (as
+   elab_swaps_harmless) */
+static int lr_edits_in_bodies(const NodeTable *nt, const LoadRecord *r) {
+  if (nt->elab_ids_full) return 0;
+  for (int i = 0; i < nt->nelab_ids; i++) {
+    int id = nt->elab_ids[i];
+    if (id < 0 || id >= r->n || !(r->bits[id] & LR_BODY)) return 0;
+    if (nt_kind(nt, id) == NK_CallNode && nt_ref(nt, id, "block") >= 0) return 0;
+  }
+  return 1;
+}
 static int lr_points_extend(Compiler *c, LoadRecord *r) {
   const NodeTable *nt = c->nt;
   int m = nt->elab_mark, n = nt->count;
   if (!r->at || !r->up || !r->kd || !r->built_str_clean || nt->nstr_swaps > 0 ||
-      r->nup < m || r->n < m || n < m || nt->elab_touched || nt->elab_adopted) return 0;
+      r->nup < m || r->n < m || n < m) return 0;
+  int body_edits = (nt->elab_touched || nt->elab_adopted) && !getenv("SP_NO_BODY_EDITS");
+  if ((nt->elab_touched || nt->elab_adopted) && !(body_edits && lr_edits_in_bodies(nt, r))) return 0;
   /* (nor one a root of which is appended, or whose roots changed: the walk starts from them) */
   if (nt_nroots(nt) != r->kd_roots) return 0;
   for (int f = 0; f < nt_nroots(nt); f++) if (nt_root(nt, f) != r->kd_root_ids[f]) return 0;
@@ -1089,6 +1103,7 @@ static int lr_points_extend(Compiler *c, LoadRecord *r) {
   int *up = sp_xrealloc(r->up, sizeof(int) * (size_t)(n ? n : 1));
   unsigned char *kd = sp_xrealloc(r->kd, (size_t)(n ? n : 1));
   int *stack = sp_xmalloc(sizeof(int) * (size_t)(n - m + 1));
+  for (int i = 0; i < nt->nelab_ids; i++) { int id = nt->elab_ids[i]; if (id >= 0 && id < m) up[id] = par[id]; }
   for (int id = m; id < n; id++) { r->at[id] = -2; r->bits[id] = 0; up[id] = par[id]; kd[id] = (unsigned char)(EP_NODE << 1); }
   for (int id = m; id < n; id++) {
     int s = 0, a = id;

@@ -339,9 +339,19 @@ static void par_cover(NodeTable *nt) {
   free(nt->par_nref);
   nt->par = p; nt->par_nref = r; nt->par_cap = cap;
 }
+static void nt_elab_note(NodeTable *nt, int id) {
+  if (nt->elab_ids_full) return;
+  if (id < 0 || nt->nelab_ids >= 4096) { nt->elab_ids_full = 1; return; }
+  if (nt->nelab_ids == nt->celab_ids) {
+    nt->celab_ids = nt->celab_ids ? 2 * nt->celab_ids : 64;
+    nt->elab_ids = realloc(nt->elab_ids, sizeof(int) * (size_t)nt->celab_ids);
+    if (!nt->elab_ids) { fprintf(stderr, "spinel: out of memory\n"); exit(1); }
+  }
+  nt->elab_ids[nt->nelab_ids++] = id;
+}
 static void nt_elab_touch(NodeTable *nt, int id);
 static void par_link(NodeTable *nt, int parent, int child) {
-  if (child >= 0 && child < nt->elab_mark && parent >= nt->elab_mark) nt->elab_adopted = 1;
+  if (child >= 0 && child < nt->elab_mark && parent >= nt->elab_mark) { nt->elab_adopted = 1; nt_elab_note(nt, child); }
   if (!nt->par || child < 0) return;
   if (child >= nt->count) { if (!nt->par_ahead || child < nt->par_ahead) nt->par_ahead = child; return; }
   nt->par_nref[child]++;
@@ -388,7 +398,7 @@ static int par_int_cmp(const void *a, const void *b) { int x = *(const int *)a, 
 static void par_relist(NodeTable *nt, int id, const int *was, int wn, const int *now, int n) {
   /* (an appended node taking a placed one, whether or not a parent map is kept) */
   if (id >= nt->elab_mark)
-    for (int e = 0; e < n; e++) if (now[e] >= 0 && now[e] < nt->elab_mark) nt->elab_adopted = 1;
+    for (int e = 0; e < n; e++) if (now[e] >= 0 && now[e] < nt->elab_mark) { nt->elab_adopted = 1; nt_elab_note(nt, now[e]); }
   if (!nt->par || (!wn && !n)) return;
   int *o = nt_alloc(sizeof(int) * ((size_t)wn + (size_t)n + 1)), *w = o + wn;
   if (wn) memcpy(o, was, sizeof(int) * (size_t)wn);
@@ -420,7 +430,7 @@ static inline int nt_is_lvw_kind(NodeKind k) {
 static void nki_drop(NodeTable *nt);
 
 void nt_truncate(NodeTable *nt, int count) {
-  if (count < nt->elab_mark) nt->elab_touched = 1;
+  if (count < nt->elab_mark) { nt->elab_touched = 1; nt->elab_ids_full = 1; }
   if (count < 0 || count >= nt->count) return;
   /* (the dropped nodes' slots counted toward the nodes they held) */
   par_drop(nt);
@@ -480,12 +490,13 @@ void nt_low_watch(NodeTable *nt) {
 void nt_elab_watch(NodeTable *nt) {
   nt->elab_mark = nt->count;
   nt->elab_touched = nt->elab_adopted = 0;
+  nt->nelab_ids = 0; nt->elab_ids_full = 0;
   /* (a record built while a swap is open places the swapped-in tree, which its restore takes back unseen) */
   if (nt->elab_open) nt->elab_built_open = 1;
 }
 /* an edit of node id (one nt_low_touch does not see: an int, a ref or an array field), outside a swap */
 static void nt_elab_touch(NodeTable *nt, int id) {
-  if (id < nt->elab_mark && !nt->elab_swaps) nt->elab_touched = 1;
+  if (id < nt->elab_mark && !nt->elab_swaps) { nt->elab_touched = 1; nt_elab_note(nt, id); }
 }
 
 /* The node at `id`, the table first extended to it; the slots it grows by
@@ -1192,7 +1203,7 @@ void nt_node_restore_arr(NodeTable *nt, int id, const char *key, int *held, int 
   nt->elab_swaps--;
   if (nt->elab_open > 0) nt->elab_open--;
   if (nt->elab_built_open) {
-    nt->elab_touched = 1;
+    nt->elab_touched = 1; nt->elab_ids_full = 1;
     if (!nt->elab_open) nt->elab_built_open = 0;
   }
   free(held);
