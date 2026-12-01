@@ -4572,6 +4572,12 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
       n += snprintf(msg + n, cap - (size_t)n, " arg0ty%d", (int)comp_ntype(c, av[0]));
     if (getenv("SP_REFUSE_SCOPE") && n > 0 && (size_t)n < cap) {
       const Scope *sc = comp_scope_of(c, id);
+      { extern const char *nt_dbg_pass(int id); char how = 0; int a = 0, k = 0; unsigned ph = 0; int from = nt_origin(c->nt, id, &how, &a, &ph, &k);
+        int len = (int)strlen(msg); snprintf(msg + len, cap - (size_t)len, " [made by %s, from %d how %c a %d", nt_dbg_pass(id), from, how ? how : '-', a);
+        for (int hop = 0; from >= 0 && hop < 6; hop++) { len = (int)strlen(msg); int r = nt_ref(c->nt, from, "receiver");
+          snprintf(msg + len, cap - (size_t)len, " <- %d %s %s recv=%s by %s", from, nt_type(c->nt, from), nt_str(c->nt, from, "name") ? nt_str(c->nt, from, "name") : "", r >= 0 ? nt_type(c->nt, r) : "-", nt_dbg_pass(from));
+          int f2 = nt_origin(c->nt, from, &how, &a, &ph, &k); if (how != 'c') break; from = f2; }
+        len = (int)strlen(msg); snprintf(msg + len, cap - (size_t)len, "]"); n = (int)strlen(msg); }
       snprintf(msg + n, cap - (size_t)n, " in %s%s%s (scope %d, entry %d, copy %d)",
                sc && sc->class_id >= 0 ? class_ruby_name(c, sc->class_id) : "(top)", sc && sc->is_cmethod ? "." : "#",
                sc && sc->name ? sc->name : "?", sc ? (int)(sc - c->scopes) : -1, sc ? (int)sc->entry : -1, sc ? (int)sc->is_extend_copy : -1);

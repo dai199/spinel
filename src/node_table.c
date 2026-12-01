@@ -290,7 +290,11 @@ static int nt_count_next(NodeTable *nt, unsigned pass, int from, char how, int a
 /* `node` given its origin: its source (how 'c'), or the node it is first
    linked under (how 'r': ref field a; 'a': array field a), by the pass
    appending now, as that pass's k-th such node */
+static const char **g_dbg_pass; static int g_dbg_cap;
+const char *nt_dbg_pass(int id) { return id >= 0 && id < g_dbg_cap && g_dbg_pass[id] ? g_dbg_pass[id] : "-"; }
 static void nt_set_origin(NodeTable *nt, int node, int from, char how, int a) {
+  if (node >= g_dbg_cap) { int nc = node * 2 + 1024; g_dbg_pass = realloc(g_dbg_pass, sizeof *g_dbg_pass * (size_t)nc); for (int i = g_dbg_cap; i < nc; i++) g_dbg_pass[i] = NULL; g_dbg_cap = nc; }
+  g_dbg_pass[node] = nt->pass;
   struct NtAux *x = nt_aux(nt, node);
   x->from = from; x->how = how; x->a = a;
   x->pass = nt_pass_hash(nt);
