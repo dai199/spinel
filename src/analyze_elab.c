@@ -11038,9 +11038,15 @@ static int lr_autoload_region(Compiler *c, int header, int g) {
   }
   return 0;
 }
+static long g_lrw[6];
+static void lrw_report(void) { fprintf(stderr, "lr-why: calls=%ld rebuild=%ld norend=%ld runs_of=%ld ncls=%ld hgen=%ld\n", g_lrw[0], g_lrw[1], g_lrw[2], g_lrw[3], g_lrw[4], g_lrw[5]); }
 static void lr_run_points(Compiler *c) {
   LoadRecord *r = elab_fresh(c);
+  if (!g_lrw[0]++ && getenv("SP_LR_WHY")) atexit(lrw_report);
   if (lr_runs_ready(c, r)) return;
+  g_lrw[1]++;
+  { int want = r->plan_depth ? 1 : r->builds;
+    if (!r->rend) g_lrw[2]++; else if (r->runs_of != want) g_lrw[3]++; else if (r->runs_ncls != c->nclasses) g_lrw[4]++; else g_lrw[5]++; }
   if (r->ext_building) { fprintf(stderr, "spinel: internal error: the run points are read while they are built\n"); abort(); }
   r->next = 0;   /* (the extents of the last run points are of statements that moved) */
   free(r->cread); r->cread = NULL; r->ncread = 0; r->creach = -1;   /* (before any read: lr_const_reads and lr_const_reached, whose -1 means not asked yet, build them again) */
