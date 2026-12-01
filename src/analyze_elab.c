@@ -1158,7 +1158,12 @@ static LoadRecord *elab_fresh(Compiler *c) {
       r->ver = nt->version;
       return r;
     }
-    if (!lr_points_extend(c, r)) elab_points_walk(c, 0);
+    if (getenv("SP_LR_WHY")) {
+      const char *why = !r->at ? "first" : r->n != nt->count ? "count" : !r->built_str_clean ? "str_unclean" : nt->elab_touched ? "touched" :
+                        nt->elab_adopted ? "adopted" : (nt->version - nt->str_swap_ver) != r->base_ver ? "version" : "swaps";
+      fprintf(stderr, "elab-why: %s pass=%s\n", why, nt->pass ? nt->pass : "-");
+    }
+    if (!lr_points_extend(c, r)) { if (getenv("SP_LR_WHY")) fprintf(stderr, "elab-walk: pass=%s\n", nt->pass ? nt->pass : "-"); elab_points_walk(c, 0); }
     else if (r->check) {
       /* (SPINEL_ELAB_CHECK: the build the extension stands for, compared) */
       int n = r->n;
