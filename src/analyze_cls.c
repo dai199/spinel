@@ -184,6 +184,8 @@ typedef struct CF {
   int gsum;                             /* the one summary a summary's own contents join past the cap, -1 */
   long st_edges, st_pts, st_drain, st_rounds;
   int *fs, nfs, cfs;                   /* new edges whose source's objects are yet to be sent: (src, dst, kind) */
+  int *ptopl, *bigc;          /* (debug) per element: the line that made it ptop; a 583-origin's container */
+  int *big;                   /* (debug DBGBIG) per element: where the every set came from: src+1, or -line */
   int *orig;                  /* (directed, SPINEL_CLS_FLOW=why) per element, the rule line that made it every class */
   int pts_max;                /* objects an element holds before it joins the summary (CF_PTS_MAX) */
   unsigned char *exc_kw;   /* per node, made when first needed: cf_exc_ctor_kw */
@@ -530,7 +532,7 @@ static void cf_grow_directed(CF *f) {
 #define CF_GROW(p) do { (p) = sp_xrealloc((p), sizeof *(p) * (size_t)ncap); } while (0)
   CF_GROW(f->succ); CF_GROW(f->nsucc); CF_GROW(f->csucc);
   CF_GROW(f->psucc); CF_GROW(f->npsucc); CF_GROW(f->cpsucc);
-  CF_GROW(f->inwl); CF_GROW(f->orig);
+  CF_GROW(f->inwl); CF_GROW(f->orig); CF_GROW(f->big); CF_GROW(f->ptopl); CF_GROW(f->bigc);
   CF_GROW(f->pts); CF_GROW(f->npts); CF_GROW(f->cpts); CF_GROW(f->sent); CF_GROW(f->sentp);
   CF_GROW(f->pdel); CF_GROW(f->npdel); CF_GROW(f->cpdel);
   CF_GROW(f->ld); CF_GROW(f->nld); CF_GROW(f->cld);
@@ -541,7 +543,7 @@ static void cf_grow_directed(CF *f) {
   for (int i = f->dcap; i < ncap; i++) {
     f->succ[i] = NULL; f->nsucc[i] = 0; f->csucc[i] = 0;
     f->psucc[i] = NULL; f->npsucc[i] = 0; f->cpsucc[i] = 0;
-    f->inwl[i] = 0; f->orig[i] = 0;
+    f->inwl[i] = 0; f->orig[i] = 0; f->big[i] = 0; f->ptopl[i] = 0; f->bigc[i] = -1;
     f->pts[i] = NULL; f->npts[i] = 0; f->cpts[i] = 0; f->sent[i] = CF_EMPTY; f->sentp[i] = 0;
     f->pdel[i] = NULL; f->npdel[i] = 0; f->cpdel[i] = 0;
     f->ld[i] = NULL; f->nld[i] = 0; f->cld[i] = 0;
@@ -602,6 +604,11 @@ static void cf_push_int(int **v, int *n, int *cap, int x) {
   SP_VEC_ENSURE(*v, *cap, *n + 1, 4);
   (*v)[(*n)++] = x;
 }
+static int cf_dbg_big(CF *f, int u) {
+  if (u == CF_ALL) return 1;
+  if (u < 0) return 0;
+  return f->pool[u].all || f->pool[u].n >= 1000;
+}
 static void cf_drain(CF *f);
 static void cf_add_set_at(CF *f, int x, int pidx, int line);
 static int cf_new_el(CF *f);
@@ -611,9 +618,10 @@ static void cf_escape(CF *f, int e);
 static void cf_ptop_set_at(CF *f, int x, int line) {
   if (x < 0 || f->ptop[x]) return;
   f->ptop[x] = 1; f->changed = 1;
+  if (f->ptopl) f->ptopl[x] = line;
   /* (why: a load out of it is every class because the container is; the
      container's own origin is the rule to name) */
-  for (int i = 0; i < f->nld[x]; i++) cf_add_set_at(f, f->ld[x][i], CF_ALL, f->orig && f->orig[x] > 0 ? f->orig[x] : __LINE__);
+  for (int i = 0; i < f->nld[x]; i++) { if (f->bigc && f->bigc[f->ld[x][i]] < 0) f->bigc[f->ld[x][i]] = x; cf_add_set_at(f, f->ld[x][i], CF_ALL, f->orig && f->orig[x] > 0 ? f->orig[x] : __LINE__); }
   for (int i = 0; i < f->nst[x]; i++) cf_escape(f, f->st[x][i]);
   cf_wl_push(f, x);
 }
@@ -807,6 +815,7 @@ static void cf_drain(CF *f) {
       if (dosets) {
         int u = cf_union(f, f->set[y], sx);
         if (u != f->set[y]) {
+          if (f->big && !f->big[y] && cf_dbg_big(f, u)) f->big[y] = x + 1;
           if (u == CF_ALL && !f->orig[y]) f->orig[y] = f->orig[x] ? f->orig[x] : -1;
           f->set[y] = u; f->changed = 1; cf_wl_push(f, y);
           if (u == CF_ALL) cf_ptop_set(f, y);
@@ -862,6 +871,7 @@ static void cf_edge(CF *f, int src, int dst) {
      only when it changed) */
   int u = cf_union(f, f->set[dst], f->set[src]);
   if (u != f->set[dst]) {
+    if (f->big && !f->big[dst] && cf_dbg_big(f, u)) f->big[dst] = src + 1;
     if (u == CF_ALL && !f->orig[dst]) f->orig[dst] = f->orig[src] ? f->orig[src] : -1;
     f->set[dst] = u; cf_wl_push(f, dst);
     if (u == CF_ALL) cf_ptop_set(f, dst);
@@ -936,12 +946,14 @@ static void cf_add_set_at(CF *f, int x, int pidx, int line) {
        classes, Class objects or builtin kinds, and any object it holds is
        one code the walk does not see may have filled (ptop) */
     if (pidx == CF_ALL && f->every >= 0) {
+      if (!f->big[x]) f->big[x] = -line;
       if (!f->orig[x]) f->orig[x] = line;
       pidx = f->every;
       cf_ptop_set_at(f, x, line);
     }
     int u = cf_union(f, f->set[x], pidx);
     if (u != f->set[x]) {
+      if (f->big && !f->big[x] && cf_dbg_big(f, u)) f->big[x] = -line;
       if (u == CF_ALL && !f->orig[x]) f->orig[x] = pidx == CF_ALL ? line : -line;
       f->set[x] = u; f->changed = 1;
       if (u == CF_ALL) cf_ptop_set(f, x);
@@ -6532,6 +6544,88 @@ static void cf_solve(Compiler *c, int directed, int dump_facts) {
   for (int q = 0; q < CF_PRN; q++) if (f.pr_built) { free(f.pr_mi[q]); free(f.pr_disp[q]); }
   sp_strint_free_owned(&f.okey);
   free(f.def_mi); free(f.why); free(f.why_el); free(f.usz); free(f.uev); free(f.open); free(f.exec_esc); free(f.exec_blk); free(f.self_el); free(f.own); free(f.desc); free(f.fam); free(f.mod); free(f.ivr_cls); free(f.dyn); free(f.yval_used); free(f.has_native);
+  if (getenv("DBGNODE") && directed == 1) {
+    char spec[512]; snprintf(spec, sizeof spec, "%s", getenv("DBGNODE"));
+    for (char *tok = strtok(spec, ","); tok; tok = strtok(NULL, ",")) {
+      int v0 = atoi(tok);
+      fprintf(stderr, "DBGN node %d:\n", v0);
+      for (int x = v0, d = 0; x >= 0 && x < nt->count && d < 30; x = f.par ? f.par[x] : -1, d++) {
+        const char *fpx = nt_file_path(nt, (int)nt_int(nt, x, "node_file", 0)); const char *nx = nt_str(nt, x, "name");
+        int r = nt_kind(nt, x) == NK_CallNode ? nt_ref(nt, x, "receiver") : -1;
+        char how = 0; int oa = -1, ok = -1; unsigned opass = 0;
+        int src = nt_origin(nt, x, &how, &oa, &opass, &ok);
+        const char *rnm = r >= 0 ? nt_str(nt, r, "name") : NULL;
+        int so = src >= 0 ? (int)nt_int(nt, src, "node_line", 0) : -1;
+        const char *sfp = src >= 0 ? nt_file_path(nt, (int)nt_int(nt, src, "node_file", 0)) : NULL;
+        fprintf(stderr, "DBGN   %d %s %s %s:%d recv=%s %s exec=%d origin=%d how=%c pass=%u a=%d k=%d src=%s:%d\n", x, nt_type(nt, x), nx ? nx : "", fpx ? fpx : "?", (int)nt_int(nt, x, "node_line", 0), r >= 0 ? nt_type(nt, r) : "-", rnm ? rnm : "", nt_kind(nt, x) == NK_BlockNode ? cf_in_exec_block(&f, x) : -1, src, how ? how : '-', opass, oa, ok, sfp ? sfp : "", so);
+      }
+    }
+  }
+  if (getenv("DBGCENSUS") && directed == 1 && f.big) {
+    /* the origins (big < 0) by rule line, and by node */
+    int nel = f.nel, lc[100000] = {0};
+    int (*on)[2] = sp_xcalloc((size_t)nel + 1, sizeof *on); int non = 0;
+    for (int x = 0; x < nel; x++) {
+      if (f.big[x] >= 0) continue;
+      int l = -f.big[x]; if (l < 100000) lc[l]++;
+      on[non][0] = x; on[non][1] = l; non++;
+    }
+    for (int l = 0; l < 100000; l++) if (lc[l]) fprintf(stderr, "DBGC rule %d: %d origins\n", l, lc[l]);
+    /* the origins that are nodes, with how many elements reached big from them (by following big back) */
+    int *cnt = sp_xcalloc((size_t)nel + 1, sizeof *cnt);
+    for (int x = 0; x < nel; x++) {
+      int y = x, d = 0;
+      while (y >= 0 && y < nel && f.big[y] > 0 && d < 200) { y = f.big[y] - 1; d++; }
+      if (y >= 0 && y < nel && f.big[y] < 0) cnt[y]++;
+    }
+    for (int k = 0; k < non; k++) {
+      int x = on[k][0];
+      if (cnt[x] < 200) continue;
+      const char *fpx = x < nt->count ? nt_file_path(nt, (int)nt_int(nt, x, "node_file", 0)) : NULL; const char *nx = x < nt->count ? nt_str(nt, x, "name") : NULL;
+      fprintf(stderr, "DBGC origin %d rule %d reach %d: %s %s %s:%d\n", x, on[k][1], cnt[x], x < nt->count ? nt_type(nt, x) : "(element)", nx ? nx : "", fpx ? fpx : "", x < nt->count ? (int)nt_int(nt, x, "node_line", 0) : 0);
+      /* a load out of a ptop container: the container, back through the ptop chain */
+      for (int y = f.bigc[x], d = 0; y >= 0 && d < 20; d++) {
+        const char *fy = y < nt->count ? nt_file_path(nt, (int)nt_int(nt, y, "node_file", 0)) : NULL; const char *ny = y < nt->count ? nt_str(nt, y, "name") : NULL;
+        fprintf(stderr, "DBGC     container %d ptop-line %d: %s %s %s:%d\n", y, f.ptopl[y], y < nt->count ? nt_type(nt, y) : "(element)", ny ? ny : "", fy ? fy : "", y < nt->count ? (int)nt_int(nt, y, "node_line", 0) : 0);
+        y = f.bigc[y];
+      }
+    }
+    free(cnt); free(on);
+  }
+  /* (debug) DBGLINES="sub:line,sub:line": every node on those lines, with its set, per walk */
+  if (getenv("DBGLINES")) {
+    char spec[2048]; snprintf(spec, sizeof spec, "%s", getenv("DBGLINES"));
+    char *subs[64]; int lines[64], nsp = 0;
+    for (char *tok = strtok(spec, ","); tok && nsp < 64; tok = strtok(NULL, ",")) {
+      char *colon = strrchr(tok, ':'); if (!colon) continue;
+      *colon = 0; subs[nsp] = tok; lines[nsp] = atoi(colon + 1); nsp++;
+    }
+    for (int v = 0; v < f.nnodes && v < nt->count; v++) {
+      int ln = (int)nt_int(nt, v, "node_line", 0);
+      const char *fp = nt_file_path(nt, (int)nt_int(nt, v, "node_file", 0));
+      const char *sp2 = nt_file_path(nt, (int)nt_int(nt, v, "node_src_file", -1));
+      for (int q = 0; q < nsp; q++) {
+        if (ln != lines[q] || !((fp && strstr(fp, subs[q])) || (sp2 && strstr(sp2, subs[q])))) continue;
+        int p = f.set[v];
+        const ClsSet *cs = p >= 0 && p != CF_ALL ? &f.pool[p] : NULL;
+        char mem[300] = ""; int cnt = 0;
+        if (cs) for (int m = cls_set_next(cs, -1); m >= 0 && cnt < 8; m = cls_set_next(cs, m), cnt++) { strncat(mem, m < c->nclasses && c->classes[m].name ? c->classes[m].name : (m >= c->nclasses && m - c->nclasses < c->nclasses ? "C:" : "#"), sizeof mem - strlen(mem) - 2); if (m >= c->nclasses && m - c->nclasses < c->nclasses) strncat(mem, c->classes[m - c->nclasses].name ? c->classes[m - c->nclasses].name : "?", sizeof mem - strlen(mem) - 2); strcat(mem, ","); }
+        const char *nm = nt_str(nt, v, "name");
+        fprintf(stderr, "DBGL dir=%d %s:%d node=%d %s %s all=%d n=%d bv=%d orig=%d [%s]\n", directed, subs[q], ln, v, nt_type(nt, v), nm ? nm : "", p == CF_ALL || (cs && cs->all), cs ? cs->n : -1, cs ? cs->bv : -1, f.orig ? f.orig[v] : 0, mem);
+        if (getenv("DBGBIG") && directed == 1 && f.big && f.big[v]) {
+          for (int x = v, step = 0; step < 60 && x >= 0; step++) {
+            int b = f.big[x];
+            if (x < nt->count) {
+              const char *fpx = nt_file_path(nt, (int)nt_int(nt, x, "node_file", 0)); const char *nx = nt_str(nt, x, "name");
+              fprintf(stderr, "DBGB   %d: %s:%d %s %s big=%d\n", x, fpx ? fpx : "?", (int)nt_int(nt, x, "node_line", 0), nt_type(nt, x), nx ? nx : "", b);
+            } else fprintf(stderr, "DBGB   %d: (element) big=%d\n", x, b);
+            if (b <= 0) break;
+            x = b - 1;
+          }
+        }
+      }
+    }
+  }
   for (int k = 0; k < f.ent_cap; k++) free((char *)f.ent[k].name);
   free(f.ent);
   for (int k = 0; k < f.bn_cap; k++) if (f.bn[k].name) {
