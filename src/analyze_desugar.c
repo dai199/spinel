@@ -23348,13 +23348,15 @@ int desugar_builtin_enum_calls(Compiler *c) {
        dispatch's other arms read it there: a String mutator arm's write
        back to its variable landed on that read and the C did not compile.
        This arm takes a copy of its own, read where the arm runs as before. */
-    if (nt_int(nt, id, "dyn_arm", 0) && recv >= 0) {
+    if (nt_int(nt, id, "dyn_arm", 0) && recv >= 0 && !nt_int(nt, id, "dyn_recv_copied", 0)) {
       int rbase = nt->count;
       int rc = nt_clone_subtree(nt, recv);
       if (rc < 0) continue;
       /* not left to the site's closing stamp: a site that leaves the call as written skips it */
       comp_stamp_new_nodes(c, rbase, c->nscope[id], c->node_cbody[id]);
       nt_node_set_ref(nt, id, "receiver", rc);
+      /* not copied again each round: a site left as written would grow the table every round and never settle */
+      nt_node_set_int(nt, id, "dyn_recv_copied", 1);
       recv = rc;
     }
     /* A receiver known only at run time may be an instance of a class that
