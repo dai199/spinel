@@ -654,7 +654,28 @@ static int const_path_member_elsewhere(Compiler *c, int id, int k) {
   if (!elab_path_names_none(c, id, &scope) || scope < 0) return 0;
   return !class_scope_reaches(c, scope, e, 0);
 }
+static int const_node_class_index_uncached(Compiler *c, int id);
+/* const_node_class_index asked per node, kept while what it reads holds: the class table's shape and counts, the
+   constants, the node table, and the load record (asked only once the record is made and no walk runs) */
 int const_node_class_index(Compiler *c, int id) {
+  static struct { Compiler *c; const NodeTable *nt; NtStamp st; unsigned long hist, ckey; unsigned shape, tgen, ver, edits; int count, ncls, nconsts, cap; int *ans; } m;
+  const NodeTable *nt = c->nt;
+  unsigned long hist = elab_hist_gen(c);
+  if (!hist || elab_walk_host(c) || id < 0 || id >= nt->count) return const_node_class_index_uncached(c, id);
+  if (m.c != c || m.nt != nt || m.hist != hist || m.ckey != (unsigned long)elab_const_keys_gen(c) || m.shape != comp_class_shape_gen() ||
+      m.tgen != comp_table_gen || m.ver != nt->version || m.edits != (unsigned)nt->edits || m.count != nt->count ||
+      m.ncls != c->nclasses || m.nconsts != c->nconsts || !nt_stamp_holds(nt, m.st, 0)) {
+    if (m.cap < nt->count) { free(m.ans); m.cap = nt->count + 1024; m.ans = sp_xmalloc(sizeof(int) * (size_t)m.cap); }
+    memset(m.ans, 0, sizeof(int) * (size_t)m.cap);
+    m.c = c; m.nt = nt; m.hist = hist; m.ckey = (unsigned long)elab_const_keys_gen(c); m.shape = comp_class_shape_gen();
+    m.tgen = comp_table_gen; m.st = nt_stamp(nt); m.ver = nt->version; m.edits = (unsigned)nt->edits; m.count = nt->count; m.ncls = c->nclasses; m.nconsts = c->nconsts;
+  }
+  if (m.ans[id]) return m.ans[id] - 2;
+  int k = const_node_class_index_uncached(c, id);
+  m.ans[id] = k + 2;
+  return k;
+}
+static int const_node_class_index_uncached(Compiler *c, int id) {
   /* a constant a pass made to name a builtin class (cvb_split's arms) */
   if (id >= 0 && id < c->nt->count && nt_int(c->nt, id, "builtin_ref", 0)) return comp_builtin_class_named(c, nt_str(c->nt, id, "name"));
   /* a constant a pass made to name a class it held (made_class: the index,
