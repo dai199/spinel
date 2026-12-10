@@ -10614,6 +10614,31 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
   if (out->count) memcpy(e->items, out->items, sizeof *e->items * (size_t)out->count);
   e->count = out->count;
 }
+/* ...a call's method answers, for container_literals_walk: what each target
+   answers, a parameter it only answers back as this call's own argument */
+static void container_call_answers(Compiler *c, int n, const int *targets, int ntg, ContainerLiterals *out, int depth) {
+  const NodeTable *nt = c->nt;
+  for (int t = 0; t < ntg; t++) {
+    int lv[16];
+    int nl = targets[t] >= 0 ? method_value_leaves_or_nil(c, targets[t], lv, 16) : 0;
+    for (int i = 0; i < nl; i++) {
+      if (lv[i] == n) continue;
+      /* a parameter the method only answers back is this call's own
+         argument, not what every caller passes there */
+      int l = value_node_or_self(nt, lv[i]), from = -1;
+      Scope *ts = &c->scopes[targets[t]];
+      const char *ln = l >= 0 && nt_kind(nt, l) == NK_LocalVariableReadNode ? nt_str(nt, l, "name") : NULL;
+      LocalVar *pv = ln && comp_scope_of(c, l) == ts ? scope_local(ts, ln) : NULL;
+      if (pv && pv->is_param && !pv->is_block_param && comp_lvw_first_valued(c, targets[t], ln) < 0) {
+        int pi = -1, can; const int *cav = nt_call_args(nt, n, &can);
+        for (int q = 0; q < ts->nparams && pi < 0; q++) if (ts->pnames[q] && sp_streq(ts->pnames[q], ln)) pi = q;
+        from = pi >= 0 ? cla_layout_arg(c, n, targets[t], ts, cav, can, pi) : -1;
+        if (from >= 0 && from < can) { container_hand_on(c, cav[from], NULL, NULL, out, depth); continue; }
+      }
+      container_hand_on(c, lv[i], NULL, NULL, out, depth);
+    }
+  }
+}
 static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, int depth) {
   const NodeTable *nt = c->nt;
   n = value_node_or_self(nt, n);   /* `(a; [1])` is the literal */
@@ -10687,25 +10712,28 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
            chain of methods answering calls was otherwise followed once
            per path to each call */
         if (vo_seen_2d(&out->seen, vo_key_call(n), depth, out->levels)) return;
-        for (int t = 0; t < ntg; t++) {
-          int lv[16];
-          int nl = targets[t] >= 0 ? method_value_leaves_or_nil(c, targets[t], lv, 16) : 0;
-          for (int i = 0; i < nl; i++) {
-            if (lv[i] == n) continue;
-            /* a parameter the method only answers back is this call's own
-               argument, not what every caller passes there */
-            int l = value_node_or_self(nt, lv[i]), from = -1;
-            Scope *ts = &c->scopes[targets[t]];
-            const char *ln = l >= 0 && nt_kind(nt, l) == NK_LocalVariableReadNode ? nt_str(nt, l, "name") : NULL;
-            LocalVar *pv = ln && comp_scope_of(c, l) == ts ? scope_local(ts, ln) : NULL;
-            if (pv && pv->is_param && !pv->is_block_param && comp_lvw_first_valued(c, targets[t], ln) < 0) {
-              int pi = -1, can; const int *cav = nt_call_args(nt, n, &can);
-              for (int q = 0; q < ts->nparams && pi < 0; q++) if (ts->pnames[q] && sp_streq(ts->pnames[q], ln)) pi = q;
-              from = pi >= 0 ? cla_layout_arg(c, n, targets[t], ts, cav, can, pi) : -1;
-              if (from >= 0 && from < can) { container_hand_on(c, cav[from], NULL, NULL, out, depth); continue; }
-            }
-            container_hand_on(c, lv[i], NULL, NULL, out, depth);
+        /* the answers a call's methods hand on, kept per (call, depth, levels)
+           while infer_param_types' shared generation holds, as
+           container_literals keeps an outermost ask's: every ask an argument
+           of another call reaches walked them again */
+        unsigned gen = !imemo_dep_on ? wbas_shared_gen() : 0;
+        int mkey = out->calls + 2 * (out->levels + 1);
+        ClMemo *e = gen ? cl_memo_find(nt, gen, n, depth, out->builders, mkey, 0) : NULL;
+        if (e && e->count >= 0) {
+          for (int q = 0; q < e->count; q++) add_container_literal(out, e->items[q], nt->count);
+          return;
+        }
+        ContainerLiterals own = { .levels = out->levels, .builders = out->builders, .calls = out->calls };
+        ContainerLiterals *dst = gen ? &own : out;
+        container_call_answers(c, n, targets, ntg, dst, depth);
+        if (gen) {
+          for (int q = 0; q < own.count; q++) add_container_literal(out, own.items[q], nt->count);
+          if (wbas_shared_gen() == gen && (e = cl_memo_find(nt, gen, n, depth, out->builders, mkey, 1))) {
+            e->items = own.count ? sp_xmalloc(sizeof *e->items * (size_t)own.count) : NULL;
+            if (own.count) memcpy(e->items, own.items, sizeof *e->items * (size_t)own.count);
+            e->count = own.count;
           }
+          free_container_literals(&own);
         }
         return;
       }
