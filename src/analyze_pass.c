@@ -5923,6 +5923,7 @@ enum { HAND_ON_LEVELS = 16 };
 typedef struct {
   int *items, count, capacity;
   int small[32];
+  int *hset, hcap; /* (the items past small, hashed: a scan per add made each walk quadratic) */
   VoMemo seen;  /* 2D (depth, levels) Pareto-dominated visits per local/call/slot */
   int levels;   /* (the hand-ons the walk is in: container_hand_on) */
   int builders; /* collect the Array constructors whose elements a store reaches */
@@ -5933,6 +5934,7 @@ static void container_literals_walk(Compiler *c, int n, ContainerLiterals *out, 
 static unsigned wbas_shared_gen(void);
 static void free_container_literals(ContainerLiterals *list) {
   if (list->items != list->small) free(list->items);
+  free(list->hset);
   vo_memo_free(&list->seen);
 }
 static int value_node_or_self(const NodeTable *nt, int n);
@@ -10264,8 +10266,28 @@ static int clp_extend(Compiler *c, int si, Scope *sc, int pi, unsigned ep) {
   return 1;
 }
 
+static int cl_hset_add(ContainerLiterals *out, int n) {
+  if ((out->count + 1) * 2 > out->hcap) {
+    int cap = out->hcap ? out->hcap * 2 : 128;
+    int *h = sp_xcalloc((size_t)cap, sizeof *h);
+    for (int q = 0; q < out->count; q++) {
+      unsigned i = ((unsigned)out->items[q] * 2654435761u) & (unsigned)(cap - 1);
+      while (h[i]) i = (i + 1) & (unsigned)(cap - 1);
+      h[i] = out->items[q] + 1;
+    }
+    free(out->hset);
+    out->hset = h; out->hcap = cap;
+  }
+  unsigned i = ((unsigned)n * 2654435761u) & (unsigned)(out->hcap - 1);
+  for (; out->hset[i]; i = (i + 1) & (unsigned)(out->hcap - 1))
+    if (out->hset[i] == n + 1) return 0;
+  out->hset[i] = n + 1;
+  return 1;
+}
 static void add_container_literal(ContainerLiterals *out, int n, int nodes) {
-  for (int q = 0; q < out->count; q++) if (out->items[q] == n) return;
+  if (out->count < 32) {
+    for (int q = 0; q < out->count; q++) if (out->items[q] == n) return;
+  } else if (!cl_hset_add(out, n)) return;
   if (!out->items) {
     out->items = out->small;
     out->capacity = (int)(sizeof out->small / sizeof *out->small);
