@@ -51,7 +51,13 @@ jobs:
       - name: Seed test times
         if: endsWith(matrix.variant, '-heavy')
         run: mkdir -p build && tar xzf exp/test-times.tgz -C build
+      - name: Link bench
+        if: matrix.variant == 'linkbench'
+        run: |
+          make -j$(nproc) test-pch lib/libspinel_rt.a CC=clang OPT=-O0
+          bash exp/linkbench.sh
       - name: Run tests
+        if: matrix.variant != 'linkbench'
         run: |
           ld=""
           case "${{ matrix.variant }}" in lld*) ld="TEST_LD=lld";; mold*) ld="TEST_LD=mold";; esac
