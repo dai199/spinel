@@ -4513,11 +4513,14 @@ int comp_is_undeffed_in_chain(Compiler *c, int class_id, const char *name) {
   }
   return 0;
 }
+unsigned comp_sg_names_ver;
 void comp_add_sg_reader(ClassInfo *ci, const char *name) {
   name_add(&ci->sg_readers, &ci->nsg_readers, &ci->csg_readers, name);
+  comp_sg_names_ver++;
 }
 void comp_add_sg_writer(ClassInfo *ci, const char *name) {
   name_add(&ci->sg_writers, &ci->nsg_writers, &ci->csg_writers, name);
+  comp_sg_names_ver++;
 }
 void comp_add_sg_decl(ClassInfo *ci, const char *base, int writer, int node) {
   char *setter = writer ? setter_name_of(base) : NULL;
@@ -4572,6 +4575,7 @@ void comp_add_alias_from(ClassInfo *ci, const char *new_name, const char *old_na
   ci->alias_builtin[ci->naliases] = 0;
   ci->alias_sg[ci->naliases] = 0;
   ci->naliases++;
+  comp_sg_names_ver++;
   comp_class_shape_changed();
 }
 

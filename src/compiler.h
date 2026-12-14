@@ -3046,6 +3046,7 @@ unsigned   comp_scope_index_gen(void);
 void       comp_class_shape_changed(void);
 /* ... and how many times it has: a memo over the chain's answers stamps it. */
 unsigned   comp_class_shape_gen(void);
+extern unsigned comp_sg_names_ver;   /* bumped by every class << self accessor or alias a class gains */
 unsigned   comp_locals_gen(void);
 int        comp_scope_moving(void);   /* a scope is moved for an instance_exec block right now */
 /* Find the class (singleton) method scope for class_id + name, or -1 (no chain). */

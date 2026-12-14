@@ -7913,10 +7913,8 @@ static const Compiler *g_sga_c; static const NodeTable *g_sga_nt;   /* the asked
 static unsigned g_sga_gen, g_sga_shape;
 static long g_sga_n = -1; static int g_sga_socket = -1;
 static void sga_index(Compiler *c) {
-  /* the lists only grow: their total length says whether one did */
-  long n = c->nclasses;
-  for (int k = 0; k < c->nclasses; k++)
-    n += c->classes[k].nsg_readers + c->classes[k].nsg_writers + c->classes[k].naliases;
+  /* (not the lists' summed length: counting it walked every class on each ask) */
+  long n = (long)c->nclasses * 4294967296L + comp_sg_names_ver;
   int sock = sp_feature_required("socket");
   if (g_sga_c == c && g_sga_nt == c->nt && g_sga_gen == comp_table_gen && g_sga_n == n &&
       g_sga_shape == comp_class_shape_gen() && g_sga_socket == sock) return;
