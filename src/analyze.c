@@ -41940,10 +41940,11 @@ static int psb_call_reaches(Compiler *c, int call, int si) {
   const NodeTable *nt = c->nt;
   const Scope *sc = &c->scopes[si];
   int cls = sc->class_id, rv = nt_ref(nt, call, "receiver");
-  if (cls < 0 || comp_class_is_module(c, &c->classes[cls])) return 1;
+  if (psb_any_class(c, cls)) return 1;
   if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
     const Scope *cs = comp_scope_of(c, call);
-    if (!cs || cs->class_id < 0 || cs->is_cmethod != sc->is_cmethod) return 1;
+    if (!cs || psb_any_class(c, cs->class_id) || cs->is_cmethod != sc->is_cmethod) return 1;
+    if (ie_rebound_node(c, call) || ie_class_of(c, call) != -1 || ie_class_eval_target(c, call) != -2) return 1;
     if (!sc->is_cmethod) return call_target(c, call, cs->class_id, sc->name, 0, NULL) == si || is_descendant(c, cls, cs->class_id);
     return cs->class_id == cls || is_descendant(c, cs->class_id, cls);
   }
