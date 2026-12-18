@@ -57,8 +57,7 @@ int emit_op_rational_round(Compiler *c, const BopCtx *x, Buf *b) {
       tn = ++g_tmp;
       if (dplain) { buf_printf(b, "sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b); buf_puts(b, "; "); }
       else {
-        buf_printf(b, "sp_RbVal _t%d = ", tn); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tn);
+        emit_root_boxed_node(c, argv[0], tn, " ", b);
       }
     }
     /* only #round takes a tie-break mode. CRuby's words for a Rational
@@ -447,6 +446,9 @@ int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b) {
       int lo3 = nt_ref(nt, argv[0], "left"), hi3 = nt_ref(nt, argv[0], "right");
       int tv3 = ++g_tmp;
       buf_printf(b, "({ sp_int _t%d = (%s);", tv3, r);
+      /* an excluded end cannot clamp, as CRuby says (after the receiver) */
+      if (hi3 >= 0 && nt_kind(nt, hi3) != NK_NilNode && nt_range_excl(nt, argv[0]))
+        buf_puts(b, " sp_raise_cls(\"ArgumentError\", \"cannot clamp with an exclusive range\");");
       buf_printf(b, " double _lo%d = ", tv3);
       if (lo3 >= 0) emit_float_expr(c, lo3, b); else buf_puts(b, "-HUGE_VAL");
       buf_printf(b, "; double _hi%d = ", tv3);
@@ -455,6 +457,11 @@ int emit_op_int_clamp(Compiler *c, const BopCtx *x, Buf *b) {
                     " : (sp_int_flt_cmp(_t%d, _hi%d) == 1) ? sp_box_float(_hi%d)"
                     " : sp_box_int(_t%d); })",
                  tv3, tv3, tv3, tv3, tv3, tv3, tv3);
+      return 1;
+    }
+    if (t0 == TY_RANGE && repr_of(c, id).kind == RK_BOXED && an_range_may_fend(c, argv[0])) {
+      /* a held Range whose end may be a Float: that Float end for a receiver past it */
+      buf_printf(b, "sp_int_clamp_range_box(%s, ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
       return 1;
     }
     if (t0 == TY_RANGE) {
@@ -475,7 +482,7 @@ int emit_op_int_digits(Compiler *c, const BopCtx *x, Buf *b) {
     int tdb = ++g_tmp;
     buf_printf(b, "({ (void)("); emit_expr_for_effect(c, argv[0], b);
     buf_printf(b, "); if ((%s) < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", r);
-    buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", tdb, tdb);
+    buf_puts(b, " "); emit_root_new(b, "sp_IntArray", tdb, "");
     buf_printf(b, " sp_IntArray_push(_t%d, %s); _t%d; })", tdb, r, tdb);
   } else {
     buf_printf(b, "sp_int_digits(%s, ", r); emit_to_int_expr(c, argv[0], b); buf_puts(b, ")");
@@ -565,7 +572,8 @@ int emit_op_int_pow(Compiler *c, const BopCtx *x, Buf *b) {
       if (ub) buf_printf(b, "(sp_int)%d", ub < 0 && (ex & 1) ? -1 : 1);
       else buf_printf(b, "sp_rational_pow(sp_rational_new((sp_int)(%s), 1), %lldLL)", r, ex);
     } else if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
-      buf_printf(b, "sp_float_pow((sp_float)(%s), ", r); emit_float_expr(c, argv[0], b); buf_puts(b, ")");
+      /* (CRuby's fix_pow: a zero base raised to NaN is 0.0, sp_int_pow_float) */
+      buf_printf(b, "sp_int_pow_float((sp_int)(%s), ", r); emit_float_expr(c, argv[0], b); buf_puts(b, ")");
     } else if (repr_as_ty(c, id) == TY_BIGINT) {
       buf_printf(b, "sp_bigint_pow(sp_bigint_new_int(%s), (int64_t)(", r); emit_int_expr(c, argv[0], b); buf_puts(b, "))");
     } else if (repr_as_ty(c, argv[0]) == TY_BIGINT) {
@@ -670,6 +678,15 @@ int emit_op_float_clamp(Compiler *c, const BopCtx *x, Buf *b) {
   const char *r = x->rtext;
   if (argc == 1) {
     TyKind t0 = repr_as_ty(c, argv[0]);
+    /* a boxed argument: its Range's bounds, at run time, as Integer#clamp reads one */
+    if (t0 == TY_POLY) {
+      Buf cb; memset(&cb, 0, sizeof cb);
+      buf_printf(&cb, "sp_poly_clamp_range_box(sp_box_float(%s), ", r); emit_boxed(c, argv[0], &cb); buf_puts(&cb, ")");
+      if (repr_of(c, x->id).kind == RK_BOXED) buf_puts(b, cb.p);
+      else emit_unbox_text(c, repr_as_ty(c, x->id), cb.p, b);
+      free(cb.p);
+      return 1;
+    }
     if (t0 == TY_FLOAT_RANGE &&
         nt_type(nt, nt_paren_single(nt, argv[0])) &&
         nt_kind(nt, nt_paren_single(nt, argv[0])) != NK_RangeNode) {
@@ -1026,7 +1043,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
          62, or past the word) is no character, its RangeError (the receiver
          and the encoding evaluated first). */
       int t = ++g_tmp;
-      buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); ", t, r, t);
+      buf_puts(b, "({ "); emit_root_ptr(b, "sp_Bigint", t, r, " ");
       /* NULL is the slot's nil, whose #chr is CRuby's NoMethodError (after
          the encoding is evaluated) */
       buf_printf(b, "if (!_t%d) { ", t);
@@ -1057,7 +1074,7 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       buf_printf(b, " if (_t%d < 2) sp_raise_cls(\"ArgumentError\", sp_sprintf(\"invalid radix %%lld\", (long long)_t%d));", tb2, tb2);
       buf_printf(b, " sp_int *_t%d = NULL; sp_int _t%d = sp_bigint_digits_buf(_t%d, _t%d, &_t%d);", ti2, tn2, tr2, tb2, ti2);
       buf_printf(b, " if (_t%d < 0) sp_raise_cls(\"Math::DomainError\", \"out of domain\");", tn2);
-      buf_printf(b, " sp_IntArray *_t%d = sp_IntArray_new(); SP_GC_ROOT(_t%d);", td, td);
+      buf_puts(b, " "); emit_root_new(b, "sp_IntArray", td, "");
       buf_printf(b, " for (sp_int _i = 0; _i < _t%d; _i++) sp_IntArray_push(_t%d, _t%d[_i]);", tn2, td, ti2);
       buf_printf(b, " free(_t%d); _t%d; })", ti2, td);
       break;
@@ -1459,8 +1476,8 @@ int emit_call_iter_expr_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
         /* a boxed or Bignum limit is labeled as it is, and bounds the walk by
            its kind */
         int tv = ++g_tmp;
-        buf_printf(b, "sp_RbVal _t%d = ", tv); emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = sp_int_step_lim(_t%d, %d)", tv, tl, tv, up);
+        emit_root_boxed_node(c, argv[0], tv, " ", b);
+        buf_printf(b, "sp_int _t%d = sp_int_step_lim(_t%d, %d)", tl, tv, up);
         if (up) buf_printf(b, "; sp_int_step_enum((sp_Range){ .first = _t%d, .last = _t%d, .excl = 0 }", tr, tl);
         else buf_printf(b, "; sp_int_step_enum(sp_range_new_step(_t%d, _t%d, 0, -1LL)", tr, tl);
         buf_printf(b, ", _t%d, \"%s\", _t%d); })", tr, name, tv);
@@ -1626,9 +1643,8 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   for (int i = 0; i < ns; i++) any |= poly_kind_row(c, S[i].k, name, argc, blk) != NULL;
   if (!any) return 0;
   int tv = hoist_boxed_rooted(c, recv);
-  pa->hn = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), &pa->hsv, &pa->hvw);
+  pa->mark = hoist_dispatch_args(c, nt_ref(nt, id, "arguments"), 0);
   argov_reserve();
-  pa->bslot = g_n_argov;
   view_bind_temp(recv, tv);
   pa->open = 1;
   Buf ab; memset(&ab, 0, sizeof ab);
@@ -1658,10 +1674,9 @@ int poly_kind_arms_open(Compiler *c, int id, PolyKindArms *pa, Buf *b) {
   return 1;
 }
 
-void poly_kind_arms_close(Compiler *c, PolyKindArms *pa, Buf *b) {
+void poly_kind_arms_close(PolyKindArms *pa, Buf *b) {
   if (!pa->open) return;
   if (pa->arms) buf_puts(b, ")");
-  view_unbind(pa->bslot);
-  unhoist_dispatch_args(c, pa->hn, pa->hsv, pa->hvw);
+  view_unwind(pa->mark);
   pa->open = 0;
 }

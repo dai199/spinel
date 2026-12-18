@@ -98,42 +98,91 @@ void ie_frame_scope(Compiler *c, int frame, int outside, int *moved) {
    sp_oint_arg (TypeError for nil) -- the same wrap the dispatcher applies to an
    oint producer, applied here because this emitter decides the form. */
 
-/* The parameters of an initialize_copy hook after the original it is handed
-   (`def initialize_copy(o, opts = nil)`): each optional one its default,
-   run with the copy as self as a dispatch arm runs it, a rest an empty
-   Array. A required one is CRuby's ArgumentError from dup itself, refused.
-   A default may read the first parameter, bound to arg0 (the original as
-   that parameter takes it) around it. Writes ", <arg>" per parameter; 0
-   when refused. */
-int emit_init_copy_rest_args(Compiler *c, int id, Scope *m, const char *copyself,
-                                    const char *arg0, Buf *b) {
-  LocalVar *p0 = m->nparams >= 1 ? scope_local(m, m->pnames[0]) : NULL;
-  for (int k = 1; k < m->nparams; k++) {
-    if (k == m->kwrest_idx) continue;
-    if (k != m->rest_idx && (!m->pdefault || m->pdefault[k] < 0)) {
-      unsupported_feature(c, id, "an initialize_copy with a second required parameter (dup and clone "
-                                 "hand it one argument: CRuby raises ArgumentError)");
-      return 0;
+/* Is parameter k of m its keyword `freeze:`? */
+static int copy_hook_freeze_kw(Compiler *c, const Scope *m, int k) {
+  const NodeTable *nt = c->nt;
+  if (!m->name || !sp_streq(m->name, "initialize_clone") || !m->pnames[k] || !sp_streq(m->pnames[k], "freeze")) return 0;
+  int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
+  int kn = 0; const int *kws = pn >= 0 ? nt_arr(nt, pn, "keywords", &kn) : NULL;
+  for (int i = 0; i < kn; i++) if (nt_name_is(nt, kws[i], SYM_FREEZE)) return 1;
+  return 0;
+}
+/* The hook receives the original plus any explicit freeze: keyword.
+   A boxed clone carries the keyword at runtime (2 true, 3 false). Keep
+   the default's prelude inside the branch that needs the default. */
+static void emit_copy_hook_arg(Compiler *c, int id, Scope *m, int k, int freeze, const char *mode, Buf *b) {
+  LocalVar *p = m->pnames[k] ? scope_local(m, m->pnames[k]) : NULL;
+  TyKind t = p ? p->type : TY_UNKNOWN;
+  if (k == m->kwrest_idx) {
+    if (t != TY_SYM_POLY_HASH) return;
+    int th = ++g_tmp;
+    buf_printf(b, "({ sp_SymPolyHash *_t%d = sp_SymPolyHash_new(); ", th);
+    if (freeze >= 0)
+      buf_printf(b, "sp_SymPolyHash_set(_t%d, sp_sym_intern(\"freeze\"), sp_box_bool(%d)); ", th, freeze);
+    else if (mode)
+      buf_printf(b, "if (%s == 2 || %s == 3) sp_SymPolyHash_set(_t%d, sp_sym_intern(\"freeze\"), sp_box_bool(%s == 2)); ",
+                 mode, mode, th, mode);
+    buf_printf(b, "_t%d; })", th);
+    return;
+  }
+  int kw = (t == TY_BOOL || t == TY_POLY) && copy_hook_freeze_kw(c, m, k);
+  if (kw && freeze >= 0) {
+    buf_printf(b, t == TY_POLY ? "sp_box_bool(%d)" : "%d", freeze);
+    return;
+  }
+  if (k != m->rest_idx && (!m->pdefault || m->pdefault[k] < 0)) {
+    unsupported_feature(c, id, "an initialize_copy with a second required parameter (dup and clone "
+                               "hand it one argument: CRuby raises ArgumentError)");
+    return;
+  }
+  if (!kw || !mode) {
+    emit_arg_or_default(c, m, k, -1, b);
+    return;
+  }
+  Buf pre = {0}, val = {0};
+  CgPre sv = cg_pre_enter(&pre, 0);
+  emit_arg_or_default(c, m, k, -1, &val);
+  cg_pre_leave(sv);
+  buf_printf(b, t == TY_POLY ? "(%s == 2 ? sp_box_bool(1) : %s == 3 ? sp_box_bool(0) : ({ "
+                            : "(%s == 2 ? 1 : %s == 3 ? 0 : ({ ", mode, mode);
+  buf_drain_to(&pre, b);
+  buf_printf(b, "%s; }))", val.p ? val.p : "0");
+  free(val.p);
+}
+
+/* Bind once in parameter order, inside the selected copy arm. A later
+   default can read or update any earlier binding. No enclosing block
+   belongs to the hook, even when the copy is itself a default. */
+void emit_init_copy_call(Compiler *c, int id, Scope *m, const char *self, int pi, const char *arg0,
+                         int freeze, const char *mode, Buf *b) {
+  const char *nb = m->blk_param && *m->blk_param ? ", NULL" : "";
+  if (m->nparams == 1) {
+    buf_printf(b, "%s(%s, %s%s); ", mc_method(c, m), self, arg0, nb);
+    return;
+  }
+  int uid = ++g_tmp, ren_base = g_nren;
+  char (*names)[64] = sp_xcalloc((size_t)m->nparams, sizeof *names);
+  buf_puts(b, "{ ");
+  CgPre pre = cg_pre_enter(b, 0);
+  ArmDflt saved = arm_dflt_proc_enter(self, m, "((sp_Proc *)NULL)");
+  for (int k = 0; k < m->nparams; k++) {
+    if (k == pi) {
+      emit_pd_param_bind(c, m, k, uid, arg0, names[k], sizeof names[k]);
+      continue;
     }
-    const char *sv_arm_self = g_arm_self; const Scope *sv_arm_scope = g_arm_scope;
-    int sv_arm_depth = g_arm_depth;
-    g_arm_self = copyself; g_arm_scope = m; g_arm_depth = g_expr_depth;
-    Buf pre = {0}, val = {0};
-    CgPre sv_pre = cg_pre_enter(&pre, 0);
-    emit_arg_or_default(c, m, k, -1, &val);
-    cg_pre_leave(sv_pre);
-    g_arm_self = sv_arm_self; g_arm_scope = sv_arm_scope; g_arm_depth = sv_arm_depth;
-    buf_puts(b, ", ({ ");
-    if (p0 && m->pnames[0]) {
-      const char *ln = rename_local(m->pnames[0]);
-      emit_slot_ctype(c, p0, b);
-      buf_printf(b, " lv_%s = %s; (void)lv_%s; ", ln, arg0, ln);
-    }
-    buf_drain_to(&pre, b);
-    buf_printf(b, "%s; })", val.p ? val.p : "0");
+    Buf val = {0};
+    emit_copy_hook_arg(c, id, m, k, freeze, mode, &val);
+    if (val.p) emit_pd_param_bind(c, m, k, uid, val.p, names[k], sizeof names[k]);
     free(val.p);
   }
-  return 1;
+  emit_pd_cell_copyback(c, m, uid, names);
+  g_nren = ren_base;
+  arm_dflt_leave(saved);
+  cg_pre_leave(pre);
+  buf_printf(b, "%s(%s", mc_method(c, m), self);
+  for (int k = 0; k < m->nparams; k++) if (*names[k]) buf_printf(b, ", %s", names[k]);
+  buf_printf(b, "%s); } ", nb);
+  free(names);
 }
 
 /* a bound String#between? / #clamp cannot hand sp_str_cmp_bytes as is; a
@@ -209,8 +258,7 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           buf_printf(b, "; SP_GC_ROOT_STR(_t%d); ", tb[i]);
         }
         else {
-          buf_printf(b, "sp_RbVal _t%d = ", tb[i]); emit_boxed(c, argv[i], b);
-          buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", tb[i]);
+          emit_root_boxed_node(c, argv[i], tb[i], " ", b);
         }
       }
       if (!recv_never_nil(c, recv)) { nil_recv_check("between?", tv, b); buf_puts(b, " "); }
@@ -672,6 +720,22 @@ int emit_call_identity_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
                    tm, sp_streq(cn, "UnboundMethod") ? "" : "!", tm);
         return 1;
       }
+      /* a Monitor and a Thread::Mutex share TY_MUTEX, a SizedQueue and a
+         Thread::Queue TY_QUEUE: the object's flag (its reentrancy, its
+         bound) tells them apart, as is_a? reads it */
+      if ((at2 == TY_MUTEX || at2 == TY_QUEUE) && at2r.kind != RK_BOXED && (rci < 0 || class_is_builtin_class_reopen(c, rci))) {
+        const char *qn = !strncmp(cn, "Thread::", 8) && is_thread_class_name(cn + 8) ? cn + 8 : cn;
+        if (at2 == TY_MUTEX && (sp_streq(qn, "Mutex") || (sp_streq(qn, "Monitor") && sp_feature_enabled("monitor")))) {
+          buf_puts(b, "sp_mutex_is_monitor("); emit_expr(c, argv[0], b);
+          buf_printf(b, ", %d)", sp_streq(qn, "Monitor") ? 1 : 0);
+          return 1;
+        }
+        if (at2 == TY_QUEUE && is_queue_class_name(qn)) {
+          buf_puts(b, "sp_queue_is_sized("); emit_expr(c, argv[0], b);
+          buf_printf(b, ", %d)", sp_streq(qn, "Queue") ? -1 : 1);
+          return 1;
+        }
+      }
       int yes = ty_matches_class(c, at2, cn, rci, 0);
       if (yes >= 0) {
         buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_printf(b, "), %d)", yes);
@@ -742,7 +806,7 @@ static int g_ie_split_node = -1, g_ie_split_side = 0;
 static int emit_ie_own_split(Compiler *c, int id, int recv, Buf *b) {
   int tv = hoist_boxed_rooted(c, recv), tr = ++g_tmp;
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tr, tr);
+  emit_root_rbval(g_pre, tr, NULL, "\n");
   Buf cond = {0};
   int n = 0;
   int nk = 0;
@@ -868,6 +932,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       /* the arguments are the caller's: they run first, reading its ivars,
          into temps the binds read (as the object splice does); the block's
          defaults and body run under the receiver */
+      CgSelfState ie_outer = g_cg.self;   /* (the self a lazy chain built outside the block reads: ie_self_outside) */
       int sv_nil_ie = g_ie_nil_ivars; g_ie_nil_ivars = 0;
       if (nexec) emit_args_off_self(c, niav, niac, g_pre);
       g_ie_nil_ivars = id + 1;
@@ -909,6 +974,10 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
       TyKind nbt = nbn > 0 ? nbtr.as_ty : TY_NIL;
       char selfb[32]; snprintf(selfb, sizeof selfb, "_t%d", tself);
       CgSelfBind sv_sb = cg_self_bind(selfb, is_cls_ie ? NULL : ".", g_emitting_class_id);
+      /* (a lazy chain held in a local built outside the block, forced in
+         it, reads the self it was built under, as in the object splice) */
+      int nie_frame = ie_nframes < 32 ? ie_nframes++ : -1;
+      if (nie_frame >= 0) { ie_frames[nie_frame].outer = ie_outer; ie_frames[nie_frame].blk = nblk; ie_frames[nie_frame].own = comp_scope_of(c, id)->idx; ie_frames[nie_frame].sc = -1; }
       CgYieldState sv_nyield = g_cg.yield;
       if (nblk_fwd) {
         bi_block_side(&nbi);
@@ -924,6 +993,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         if (nblk_fwd) { bi_method_side(&nbi); ren_copy_free(&nbi.k); }
         cg_self_unbind(sv_sb);
         g_ie_nil_ivars = sv_nil_ie;
+        if (nie_frame >= 0) ie_nframes = nie_frame;
         buf_puts(b, "sp_box_nil()"); return 1;
       }
       int nscalar = is_scalar_ret(nbt) && !ty_is_nil_void_or_unknown(nbt);
@@ -977,6 +1047,7 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         buf_printf(b, "%s", vb.p && !nbox ? vb.p : "sp_box_nil()"); free(vb.p);
       }
       g_ie_nil_ivars = sv_nil_ie;
+      if (nie_frame >= 0) ie_nframes = nie_frame;
       return 1;
     }
     /* Non-object receiver (e.g. TY_CLASS) forwarding &block when caller passed
@@ -990,10 +1061,10 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
         int tr = ++g_tmp, tp = ++g_tmp;
         emit_boxed(c, recv, &rb);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p ? rb.p : "sp_box_nil()", tr);
+        emit_root_rbval(g_pre, tr, rb.p, "\n");
         if (nexec) emit_args_off_self(c, av, an, g_pre);
         emit_indent(g_pre, g_indent);
-        buf_printf(g_pre, "sp_Proc *_t%d = %s; SP_GC_ROOT(_t%d);\n", tp, g_yield_proc_ref, tp);
+        emit_root_ptr(g_pre, "sp_Proc", tp, g_yield_proc_ref, "\n");
         emit_indent(g_pre, g_indent);
         buf_printf(g_pre, "if (!_t%d) sp_raise_cls(\"%s\", \"%s\");\n", tp, nexec ? "LocalJumpError" : "ArgumentError",
                    nexec ? "no block given" : "wrong number of arguments (given 0, expected 1..3)");
@@ -1245,18 +1316,22 @@ int emit_call_instance_eval_arms(Compiler *c, int id, Buf *b, const NodeTable *n
             Buf eb; memset(&eb, 0, sizeof eb);
             Repr plvr = plv ? repr_of_slot(c, plv) : (Repr){ .kind = RK_NONE, .as_ty = TY_UNKNOWN };
             int str_an = an >= 0 && pdecl && !ppoly && ty_is_string(plvr.as_ty) && repr_of(c, an).kind != RK_BOXED;
+            /* (a slot that holds its nil, one the block may set to nil, takes the value in its oint form) */
+            int oint_p = pdecl && !ppoly && oint_kind(plv->type) && slot_is_oint(plv);
             if (an >= 0) {
               int ve = !pdecl ? effect_view_open(c, an) : -1;
               if (ppoly) emit_boxed(c, an, &eb);
+              else if (oint_p) emit_oint_expr(c, an, plv->type, &eb);
               else if (str_an) { if (plvr.handle) emit_strbuf_handle_of(c, an, &eb); else emit_str_expr(c, an, &eb); }
               else emit_expr(c, an, &eb);
               effect_view_close(c, ve);
             }
             /* a parameter the trampoline passes nothing for is nil in its
                slot's own form: the `0` assigned an int to a boxed one */
+            else if (oint_p) buf_puts(&eb, oint_nil(plv->type));
             else if (pdecl) emit_ie_param_default(c, plv->type, &eb);
             else buf_puts(&eb, "0");
-            if (an >= 0 && pscalar && repr_of(c, an).kind == RK_BOXED)
+            if (an >= 0 && pscalar && !oint_p && repr_of(c, an).kind == RK_BOXED)
               emit_unbox_repr(c, plvr, eb.p ? eb.p : "", g_pre);
             else buf_puts(g_pre, eb.p ? eb.p : "0");
             free(eb.p);
@@ -1581,7 +1656,11 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
          class it carries when a subclass's instance can be behind it (#7449) */
       int cid = ty_object_class(drt), t = ++g_tmp, d = ++g_tmp;
       const char *cn = c->classes[cid].c_name;
-      int mode = fdm == FDM_DUP ? 0 : freeze_mode < 0 ? 1 : freeze_mode ? 3 : 2;
+      int defcls = -1;
+      const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
+      int ic = cplan_copy_hook_fn(c, id, cid, hook, &defcls);
+      int staged = ic >= 0 && (comp_ary_is_array_proper(c, cid) || comp_ary_is_hash(c, cid));
+      int mode = staged ? -1 : fdm == FDM_DUP ? 0 : freeze_mode < 0 ? 1 : freeze_mode ? 3 : 2;
       buf_printf(b, "({ sp_%s *_t%d = ", cn, t);
       emit_expr(c, recv, b);
       buf_printf(b, "; SP_GC_ROOT(_t%d); sp_%s *_t%d = !_t%d ? NULL : ", t, cn, d, t);
@@ -1590,24 +1669,18 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_printf(b, "_t%d->cls_id == %d ? (sp_%s *)sp_%s__dup(_t%d, %d) : ",
                      t, k, cn, c->classes[k].c_name, t, mode);
       buf_printf(b, "(sp_%s *)sp_%s__dup(_t%d, %d); SP_GC_ROOT(_t%d); ", cn, cn, t, mode, d);
-      /* the class's initialize_copy hook, as for any program object; its
-         super into Array is a replace, which the copy has already done */
-      int defcls = -1;
-      MethodLookup icm;
-      int ic = cplan_hook_target(c, id, cid, "initialize_copy", &icm);
-      if (ic >= 0) defcls = icm.def_class;
       /* the original handed as the parameter's class, or boxed -- as its
          Array or Hash, its class read back off its scan -- to a parameter
-         the program also hands other values; the parameters after it take
-         their defaults (emit_init_copy_rest_args) */
-      LocalVar *icp = ic >= 0 && c->scopes[ic].nparams >= 1 && !c->scopes[ic].yields
-        ? scope_local(&c->scopes[ic], c->scopes[ic].pnames[0]) : NULL;
-      TyKind ictp = icp ? icp->type : TY_UNKNOWN;
+         the program also hands other values; the other parameters take
+         their defaults (emit_init_copy_call) */
+      Scope *m = ic >= 0 ? &c->scopes[ic] : NULL;
+      int pi;
+      LocalVar *original = arm_arg_local(c, m, &pi);
+      TyKind ictp = original ? original->type : TY_UNKNOWN;
       if (ic >= 0 && !ty_is_object(ictp) && ictp != TY_POLY)
         unsupported_feature(c, id, "an initialize_copy of an Array or Hash subclass whose parameter "
                                    "is not typed as the class is not supported yet");
       else if (ic >= 0) {
-        const char *nb = c->scopes[ic].blk_param && c->scopes[ic].blk_param[0] ? ", NULL" : "";
         char copyself[64];
         snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, d);
         Buf a0; memset(&a0, 0, sizeof a0);
@@ -1617,13 +1690,15 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_puts(&a0, ")");
         }
         else buf_printf(&a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, t);
-        Buf rest; memset(&rest, 0, sizeof rest);
-        if (emit_init_copy_rest_args(c, id, &c->scopes[ic], copyself, a0.p, &rest)) {
-          buf_printf(b, "if (_t%d) ", d);
-          buf_puts(b, mc_method(c, &c->scopes[ic]));
-          buf_printf(b, "(%s, %s%s%s); ", copyself, a0.p, rest.p ? rest.p : "", nb);
-        }
-        free(rest.p); free(a0.p);
+        buf_printf(b, "if (_t%d) ", d);
+        emit_init_copy_call(c, id, m, copyself, pi, a0.p, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
+        free(a0.p);
+      }
+      if (staged && fdm == FDM_CLONE && freeze_mode != 0) {
+        int hash = comp_ary_is_hash(c, cid);
+        buf_printf(b, "if (_t%d", d);
+        if (freeze_mode < 0) buf_printf(b, hash ? " && sp_gc_is_frozen(_t%d)" : " && _t%d->ary.frozen", t);
+        buf_printf(b, hash ? ") sp_gc_freeze(_t%d); " : ") _t%d->ary.frozen = 1; ", d);
       }
       buf_printf(b, "_t%d; })", d);
       return 1;
@@ -1675,16 +1750,12 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         ClassInfo *dci = &c->classes[cid];
         const char *cn = dci->c_name;
         int defcls = -1;
-        MethodLookup icm;
-        /* dup calls initialize_dup and clone initialize_clone, whose Object
-           form calls initialize_copy: the program's own of the copy's name
-           first (desugar_copy_hook_supers), then its initialize_copy */
-        int ic = cplan_hook_target(c, id, dup_cls, fdm == FDM_DUP ? "initialize_dup" : "initialize_clone", &icm);
-        if (ic < 0) ic = cplan_hook_target(c, id, dup_cls, "initialize_copy", &icm);
-        if (ic >= 0) defcls = icm.def_class;
-        LocalVar *icp = (ic >= 0 && c->scopes[ic].nparams >= 1)
-          ? scope_local(&c->scopes[ic], c->scopes[ic].pnames[0]) : NULL;
-        TyKind ictp = icp ? icp->type : TY_UNKNOWN;
+        const char *hook = fdm == FDM_DUP ? "initialize_dup" : "initialize_clone";
+        int ic = cplan_copy_hook_fn(c, id, dup_cls, hook, &defcls);
+        Scope *m = ic >= 0 ? &c->scopes[ic] : NULL;
+        int pi;
+        LocalVar *original = arm_arg_local(c, m, &pi);
+        TyKind ictp = original ? original->type : TY_UNKNOWN;
         int to = ++g_tmp, td = ++g_tmp;
         /* A receiver that may be nil is NULL then, and nil's dup and clone
            answer nil itself: the struct copy read through NULL (SIGSEGV).
@@ -1697,7 +1768,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         emit_expr(c, recv, b);
         buf_printf(b, "; SP_GC_ROOT(_t%d); ", to);
         if (nil_arm) {
-          buf_printf(b, "sp_%s *_t%d = NULL; SP_GC_ROOT(_t%d); ", cn, td, td);
+          emit_root_ptr_kind(b, cn, "", td, NULL, " ");
           if (freeze_mode == 0)
             buf_printf(b, "if (SP_UNLIKELY(_t%d == NULL)) sp_raise_cls(\"ArgumentError\", \"can't unfreeze NilClass\"); ", to);
           buf_printf(b, "if (SP_LIKELY(_t%d != NULL)) { ", to);
@@ -1722,9 +1793,6 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
            a subclass are dup'd, so accept ty_is_object, casting the original to
            the param's class. TY_POLY -> box it. */
         if (ic >= 0 && (ty_is_object(ictp) || ictp == TY_POLY)) {
-          const char *nb = c->scopes[ic].blk_param && c->scopes[ic].blk_param[0] && !c->scopes[ic].yields ? ", NULL" : "";
-          buf_puts(b, mc_method(c, &c->scopes[ic])); buf_puts(b, "(");
-          if (defcls != cid) buf_printf(b, "(sp_%s *)", c->classes[defcls].c_name);
           char copyself[64];
           snprintf(copyself, sizeof copyself, "((sp_%s *)_t%d)", c->classes[defcls].c_name, td);
           char a0[96];
@@ -1732,10 +1800,7 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           else if (ty_object_class(ictp) != cid)
             snprintf(a0, sizeof a0, "(sp_%s *)_t%d", c->classes[ty_object_class(ictp)].c_name, to);
           else snprintf(a0, sizeof a0, "_t%d", to);
-          Buf rest; memset(&rest, 0, sizeof rest);
-          emit_init_copy_rest_args(c, id, &c->scopes[ic], copyself, a0, &rest);
-          buf_printf(b, "_t%d, %s%s%s); ", td, a0, rest.p ? rest.p : "", nb);
-          free(rest.p);
+          emit_init_copy_call(c, id, m, copyself, pi, a0, fdm == FDM_CLONE ? freeze_mode : -1, NULL, b);
         }
         /* clone copies the receiver's frozen state (dup never does); an
            explicit `freeze:` overrides (#2625, #2626). A Data instance is
@@ -1908,6 +1973,14 @@ int emit_call_freeze_dup_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
       buf_printf(b, ", %d)", fdm == FDM_CLONE ? 1 : 0);
       return 1;
     }
+    /* an Array of a class's instances, kept as pointers
+       (narrow_object_arrays): dup is a new array of the same elements */
+    if (argc0 == 0 && sp_streq(name, "dup") && ty_is_obj_array(recv_t) && recv_tr.kind != RK_BOXED) {
+      buf_puts(b, "sp_PtrArray_dup(");
+      emit_expr(c, recv, b);
+      buf_puts(b, ")");
+      return 1;
+    }
     /* Dir#dup allocates a distinct, closed object with no path. */
     if (argc0 == 0 && fdm == FDM_DUP && recv_t == TY_DIR) {
       buf_puts(b, "sp_dir_dup_handle(");
@@ -2072,34 +2145,20 @@ static int sn_builtin_reopened_defines(Compiler *c, const char *nm) {
 static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int *wrote) {
   const NodeTable *nt = c->nt;
   if (n < 0) return 1;
-  switch (nt_kind(nt, n)) {
-    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode:
-    case NK_SymbolNode: case NK_StringNode: case NK_SelfNode: case NK_LocalVariableReadNode:
-    case NK_InstanceVariableReadNode: case NK_ClassVariableReadNode: case NK_GlobalVariableReadNode:
-    case NK_ConstantReadNode:
-      return 1;
+  NodeKind k = nt_kind(nt, n);
+  uint32_t t = nt_kind_traits(k);
+  if (nt_is_read_or_lit_kind(k) && k != NK_ConstantPathNode) return 1;
+  if ((t & NTK_VAR_SLOT) && (t & NTK_ASSIGN_W) && !((t & NTK_AND_W) && !(t & NTK_LOCAL))) {
+    /* (a write of the receiver's own variable: the read is not the String the call has) */
+    const char *wn = nt_str(nt, n, "name");
+    uint32_t rslot = rk == NK_LocalVariableReadNode ? NTK_LOCAL
+                   : rk == NK_InstanceVariableReadNode ? NTK_IVAR
+                   : rk == NK_ClassVariableReadNode ? NTK_CVAR : NTK_GVAR;
+    if ((t & rslot) && (!wn || !nm || sp_streq(wn, nm))) { *wrote = 1; return 0; }
+  } else switch (k) {
     case NK_StatementsNode: case NK_ParenthesesNode: case NK_IfNode: case NK_UnlessNode:
     case NK_ElseNode: case NK_AndNode: case NK_OrNode: case NK_ArrayNode:
       break;
-    case NK_LocalVariableWriteNode: case NK_LocalVariableOperatorWriteNode: case NK_LocalVariableOrWriteNode:
-    case NK_LocalVariableAndWriteNode:
-    case NK_InstanceVariableWriteNode: case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
-    case NK_ClassVariableWriteNode: case NK_ClassVariableOperatorWriteNode: case NK_ClassVariableOrWriteNode:
-    case NK_GlobalVariableWriteNode: case NK_GlobalVariableOperatorWriteNode: case NK_GlobalVariableOrWriteNode: {
-      /* (a write of the receiver's own variable: the read is not the String the call has) */
-      const char *wn = nt_str(nt, n, "name");
-      NodeKind wk = nt_kind(nt, n);
-      int same = rk == NK_LocalVariableReadNode ? (wk == NK_LocalVariableWriteNode || wk == NK_LocalVariableOperatorWriteNode ||
-                                                   wk == NK_LocalVariableOrWriteNode || wk == NK_LocalVariableAndWriteNode)
-               : rk == NK_InstanceVariableReadNode ? (wk == NK_InstanceVariableWriteNode || wk == NK_InstanceVariableOperatorWriteNode ||
-                                                      wk == NK_InstanceVariableOrWriteNode)
-               : rk == NK_ClassVariableReadNode ? (wk == NK_ClassVariableWriteNode || wk == NK_ClassVariableOperatorWriteNode ||
-                                                   wk == NK_ClassVariableOrWriteNode)
-               : (wk == NK_GlobalVariableWriteNode || wk == NK_GlobalVariableOperatorWriteNode ||
-                  wk == NK_GlobalVariableOrWriteNode);
-      if (same && (!wn || !nm || sp_streq(wn, nm))) { *wrote = 1; return 0; }
-      break;
-    }
     case NK_InterpolatedStringNode: {
       int pn = 0; const int *ps = nt_arr(nt, n, "parts", &pn);
       for (int i = 0; i < pn; i++) {
@@ -2113,11 +2172,11 @@ static int sn_runs_no_code(Compiler *c, int n, NodeKind rk, const char *nm, int 
     }
     case NK_CallNode: {
       const char *cn = nt_str(nt, n, "name");
-      int recv = nt_ref(nt, n, "receiver"), alloc = 0;
+      int recv = nt_ref(nt, n, "receiver");
       if (nt_ref(nt, n, "block") >= 0) return 0;
       /* (an element read of a variable or constant, `names[0]`, runs the program's
          `[]` or a Hash's default block only when there is one) */
-      int plain = call_is_scalar_op(c, n) || call_is_field_read(c, n, &alloc) ||
+      int plain = call_is_scalar_op(c, n) || call_is_field_read(c, n) ||
                   (cn && is_aref_name(cn) && recv >= 0 &&
                    (nt_kind(nt, recv) == NK_LocalVariableReadNode || nt_kind(nt, recv) == NK_InstanceVariableReadNode ||
                     nt_kind(nt, recv) == NK_GlobalVariableReadNode || nt_kind(nt, recv) == NK_ConstantReadNode) &&
@@ -2173,21 +2232,16 @@ static int sn_args_run_late(Compiler *c, int id, int recv) {
   NodeKind k = nt_kind(nt, recv);
   int var = k == NK_LocalVariableReadNode || k == NK_InstanceVariableReadNode || k == NK_ClassVariableReadNode ||
             k == NK_GlobalVariableReadNode;
-  /* (one-String mode: a variable's String is read through its slot, so an
-     argument that assigns the variable is asked about too, changing no
-     String) */
+  /* An argument may rebind the variable without mutating its String. */
   if (!chg && !(var && argc > 0)) return 0;
   if (var) {
     const char *vn = nt_str(nt, recv, "name");
     int plain = 1, wrote = 0;
     for (int i = 0; i < argc && plain; i++) plain = sn_runs_no_code(c, argv[i], k, vn, &wrote);
     if (plain) return chg ? 1 : 0;
-    /* (one-String mode: the variable holds the handle, which the guard
-       holds in turn: the call reads its String after the arguments, on the
-       String the variable had, as 2 does for a call's handle) */
+    /* Hold the original receiver and read its bytes after the arguments. */
     return 2;
   }
-  /* (one-String mode: every String is its handle, which the guard holds) */
   return 2;
 }
 /* safe navigation (&.): a nil receiver answers nil, any other the call, guarded by a nil test */
@@ -2200,10 +2254,16 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       Repr rrr = repr_of(c, recv);
       TyKind rrt = rrr.as_ty;
       if (rrt == TY_NIL) {
-        /* nil&.foo always returns nil */
+        /* nil&.foo always returns nil, once the receiver has run (`f&.foo` with a method f that always answers
+           nil still calls f) */
         TyKind ret = repr_as_ty(c, id);
         const char *dv = default_value_from_compiler(c, ret);
-        buf_puts(b, dv ? dv : "0");
+        if (lzsrc < 0 && subtree_has_side_effect(c, recv)) {
+          buf_puts(b, "((void)(");
+          emit_expr(c, recv, b);
+          buf_printf(b, "), %s)", dv ? dv : "0");
+        }
+        else buf_puts(b, dv ? dv : "0");
         return 1;
       }
       if (emit_safe_nav_freeze_handle(c, id, name, recv, b)) return 1;
@@ -2451,7 +2511,7 @@ int emit_call_safe_nav_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, co
           emit_strbuf_handle_of(c, nt_paren_single(c->nt, recv), &hb);
           tsh = ++g_tmp;
           emit_indent(g_pre, g_indent);
-          buf_printf(g_pre, "sp_String *_t%d = %s; SP_GC_ROOT(_t%d);\n", tsh, hb.p, tsh);
+          emit_root_ptr(g_pre, "sp_String", tsh, hb.p, "\n");
           buf_printf(&rsn, "_t%d ? sp_strbuf_read(_t%d) : (const char *)NULL", tsh, tsh);
           free(hb.p);
         }
@@ -2726,7 +2786,8 @@ int emit_call_object_override_arms(Compiler *c, int id, Buf *b, const NodeTable 
            class the way CRuby does -- a Regexp matches, a Range covers, a
            Class tests membership. Plain equality answered false for all of
            them (#3963). */
-        buf_printf(&pb3, ") : sp_poly_case_eq_val(_t%d, ", tp3);
+        /* (a Regexp's sets $~ where the program wrote the ===, not in a builtin's own body) */
+        buf_printf(&pb3, ") : sp_poly_case_eq_val%s(_t%d, ", nt_int(c->nt, id, "node_bi", 0) ? "" : "_match", tp3);
         buf_puts(&pb3, ab3.p ? ab3.p : "sp_box_nil()"); free(ab3.p); }
       buf_puts(&pb3, "); })");
       emit_unbox_text(c, repr_as_ty(c, id), pb3.p ? pb3.p : "sp_box_nil()", b);
@@ -3492,7 +3553,7 @@ void emit_ivar_list_fill_declared(Compiler *c, int k, const char *obj, const cha
 static int ivar_list_mixed(Compiler *c, int recv, int cid) {
   ClassInfo *ci = &c->classes[cid];
   if (ci->is_value_type || ci->is_struct) return 0;
-  if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && is_new_name(nt_str(c->nt, recv, "name"))) {
+  if (recv >= 0 && nt_kind(c->nt, recv) == NK_CallNode && nt_name_is(c->nt, recv, SYM_NEW)) {
     int r = nt_ref(c->nt, recv, "receiver");
     if (r >= 0 && nt_kind(c->nt, r) == NK_ConstantReadNode && const_node_class_index(c, r) == cid &&
         cplan_user_new(c, recv, cid) < 0) return 0;
@@ -3577,7 +3638,7 @@ int emit_object_ivar_list(Compiler *c, int recv, int ivcid, Buf *b) {
   else if (any1 || tbl) { buf_printf(b, "({ sp_%s *_t%d = ", ivc->c_name, tro); emit_expr(c, recv, b); buf_puts(b, ";"); }
   else { buf_printf(b, "({ (void)("); emit_expr_for_effect(c, recv, b); buf_puts(b, ");"); }
   if (tracked || tbl) buf_printf(b, " SP_GC_ROOT(_t%d);", tro);
-  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", tia, tia);
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tia, " ");
   /* a ranked class lists them in the order they were first assigned */
   int ranked = (ivar_order(c, ivcid) == IVAR_ORD_RANKS);
   if (ranked) {
@@ -3660,7 +3721,7 @@ void emit_object_ivar_remove(Compiler *c, int id, int recv, const char *held, Ty
   }
   else {
     emit_repr_ctype(c, repr_rendered(c, t, t_h), b);
-    buf_printf(b, " _t%d = %s; %s = %s; ", tv, ex, ex, nilv);
+    buf_printf(b, " _t%d = %s; SP_GC_STORE_STATIC(%s, (%s)); ", tv, ex, ex, nilv);
   }
   if (kind == 3) buf_printf(b, "_t%d->_sp_set_%s = FALSE; ", tr, iv_c(sym + 1));
   if (nb) ivar_remove_oint_result(c, id, t, tv, b);

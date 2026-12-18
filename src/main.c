@@ -134,6 +134,10 @@ static void add_host_libs(Str *cmd, Str *bi, int uses_crypt) {
 #if defined(__FreeBSD__) || defined(__NetBSD__) || defined(__OpenBSD__)
   s_add(cmd, "-lexecinfo ");
   bi_put(bi, "lib", "-lexecinfo");
+#elif defined(__ANDROID__) && __ANDROID_API__ < 33
+  /* bionic has backtrace(3) from API 33: before it, Termux's library */
+  s_add(cmd, "-landroid-execinfo ");
+  bi_put(bi, "lib", "-landroid-execinfo");
 #endif
 #if !defined(__APPLE__) && !defined(__OpenBSD__)
   if (uses_crypt) {
@@ -507,6 +511,8 @@ static void usage(void) {
     "  -I DIR      Add a feature search root for `require \"name\"` (like ruby -I)\n"
     "  -D NAME[=VALUE]  Define a compile-time constant (NAME=true without =VALUE)\n"
     "              for constant-branch pruning before require resolution and inference\n"
+    "  --embed-file=PATH  Compile a library's whole-file reads of an absolute path into the\n"
+    "              binary (may be given more than once)\n"
     "  --strict-require  Refuse an unresolvable require instead of warning\n"
     "  --emit-rbs  Dump inferred type signatures as RBS (-> app.rbs), no binary\n"
     "  --emit-types Dump per-position inferred types + diagnostics as JSON\n"
@@ -893,6 +899,7 @@ static const char *const pch_variants[][2] = {
   { "plain", NULL },
   { "nopoly", "SP_TU_NO_POLY_RENDER" },
   { "novalues", "SP_TU_NO_POLY_VALUES" },
+  { "reopen", "SP_TU_REOPENS_BUILTIN_CLASS" },
 };
 #define PCH_VARIANTS ((int)(sizeof pch_variants / sizeof pch_variants[0]))
 
@@ -1418,6 +1425,13 @@ static int parse_cli_opts(int argc, char **argv, CliOpts *o, int *exit_code) {
     else if (sp_streq(a, "--ext-entry")) { g_ext_entries = ext_option_value(argc, argv, &i, a); }
     else if (sp_streq(a, "--ext-class")) { g_ext_classes = ext_option_value(argc, argv, &i, a); }
     else if (sp_streq(a, "--ext") && i + 1 < argc) { g_ext_target = argv[i + 1]; i += 2; }
+    else if (!strncmp(a, "--embed-file=", 13)) {
+      if (!codegen_embed_file(a + 13)) {
+        fprintf(stderr, "spinel: --embed-file=%s: needs a readable regular file (absolute path, at most 1 MiB)\n", a + 13);
+        *exit_code = 1; return 1;
+      }
+      i++;
+    }
     else if (parse_flag(a))                { i++; }
     else if (sp_streq(a, "-c"))            { o->c_only = 1; i++; }
     else if (sp_streq(a, "--timing"))      { set_env("SP_TIMING", "1"); i++; }
@@ -2216,14 +2230,15 @@ ready_to_link:;
      (`make wasm-rt`, `make emscripten-rt`): one that is not there is named
      here, rather than left to a link error that does not say how to get it.
      `--incremental -c` writes the unit directory without linking, so it
-     needs neither */
-  if (o->target_wasi && !o->print_build && !(o->c_only && inc_flags.on)) {
+     needs neither. The host's --exceptions=abort runtimes are on demand too
+     (`make noexc-runtimes`; `make install` ships them) */
+  if ((o->target_wasi || o->exc_abort) && !o->print_build && !(o->c_only && inc_flags.on)) {
     char rtp[4096];
     snprintf(rtp, sizeof rtp, "%s%c%s", lib_dir, PATH_SEP, rt_lib);
-    const char *missing = !file_exists(rtp) ? rtp : g_wasm_missing_obj[0] ? g_wasm_missing_obj : NULL;
+    const char *missing = !file_exists(rtp) ? rtp : (o->target_wasi && g_wasm_missing_obj[0]) ? g_wasm_missing_obj : NULL;
     if (missing) {
       fprintf(stderr, "spinel: %s is not built: run `make %s` in the spinel tree\n",
-              missing, o->target_em ? "emscripten-rt" : "wasm-rt");
+              missing, !o->target_wasi ? "noexc-runtimes" : o->target_em ? "emscripten-rt" : "wasm-rt");
       free(cmd.p); free(bi.p);
       if (c_is_temp) remove(c_path);
       return 1;
@@ -2457,6 +2472,8 @@ int main(int argc, char **argv) {
   double tm_cg = sp_timing_now();
   char *csrc = codegen_program(nt);
   sp_timing_end(tm_cg, "codegen_program", "");
+  /* (an emit mode compiles no read: nothing to tell) */
+  if (csrc && !o.emit_rbs && !o.emit_types && !o.emit_symbol_map) codegen_embed_report_unused();
   nt_free(nt);
   decide_write_log();
   if (!csrc) { fprintf(stderr, "spinel: codegen failed\n"); return 1; }

@@ -39,8 +39,6 @@ include common.mk
 PRISM_VERSION ?= 1.9.0
 ifneq ($(wildcard vendor/prism/include/prism.h),)
   PRISM_DIR ?= vendor/prism
-else
-  PRISM_DIR ?= $(shell ruby -rprism -e 'puts $$LOADED_FEATURES.grep(/prism/).first.sub(%r{/lib/.*}, "")' 2>/dev/null)
 endif
 
 PRISM_INC    = $(PRISM_DIR)/include
@@ -122,12 +120,17 @@ SP_OSSL_PROBE = $(shell d=$$(mktemp -d) && printf '\043include <openssl/ssl.h>\n
 OPENSSL_AVAILABLE := $(call SP_OSSL_PROBE,)
 ifneq ($(OPENSSL_AVAILABLE),yes)
 # `brew --prefix` first: it knows a non-default HOMEBREW_PREFIX, which the
-# hardcoded pair below does not. The pair is the fallback for a host with
+# default pair below does not. The pair is the fallback for a host with
 # the install but without brew on PATH (a CI image that untars it, say).
+# There too openssl@3 comes first, then the unversioned keg, then the last
+# versioned one: a host can have openssl@4 and no openssl@3.
+HOMEBREW_PREFIXES := /opt/homebrew /usr/local
 OPENSSL_PREFIX := $(firstword $(wildcard \
     $(shell brew --prefix openssl@3 2>/dev/null) \
     $(shell brew --prefix openssl 2>/dev/null) \
-    /opt/homebrew/opt/openssl@3 /usr/local/opt/openssl@3))
+    $(HOMEBREW_PREFIXES:%=%/opt/openssl@3) \
+    $(HOMEBREW_PREFIXES:%=%/opt/openssl)) \
+    $(foreach p,$(HOMEBREW_PREFIXES),$(lastword $(sort $(wildcard $(p)/opt/openssl@*)))))
 ifneq ($(OPENSSL_PREFIX),)
 OPENSSL_CPPFLAGS := -I$(OPENSSL_PREFIX)/include
 OPENSSL_LDFLAGS  := -L$(OPENSSL_PREFIX)/lib
@@ -309,6 +312,11 @@ dist: deps
 	@rm -rf build/dist/$(DIST_NAME)
 	@ls -l build/dist/$(DIST_NAME).tar.xz
 
+# Run Ruby after exporting the library search paths it may need.
+ifeq ($(origin PRISM_DIR),undefined)
+  PRISM_DIR := $(shell ruby -rprism -e 'puts $$LOADED_FEATURES.grep(/prism/).first.sub(%r{/lib/.*}, "")' 2>/dev/null)
+endif
+
 # If PRISM_DIR ended up empty (no vendor/prism, no gem), halt with a clear
 # message before trying to build anything that needs it.
 ifeq ($(PRISM_DIR),)
@@ -362,7 +370,7 @@ build/rbs/%.o: $(RBS_DIR)/src/%.c
 # `spinel` is the single binary: it emits C and then drives cc to link it.
 # (SPINEL itself is defined above, just before the `all` target.)
 
-SPINEL_HDRS = src/cext_bridge.h src/builtin_ops.h src/implicit_calls.h src/codegen_call_arms.h src/builtin_names.h lib/sp_builtin_classes.h lib/sp_errno_names.h lib/sp_kernel_private.h src/call_plan.h src/value_pos.h src/value_origin.h src/implied_calls.h src/node_kinds.inc src/codegen_poly.h src/repr.h src/holder.h src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/ffi_spec.h src/csplit.h src/ct_value.h src/ct_eval.h src/sp_strtab.h src/sp_strlist.h $(PLATFORM_HDRS)
+SPINEL_HDRS = src/cext_bridge.h src/builtin_ops.h src/implicit_calls.h src/codegen_call_arms.h src/builtin_names.h lib/sp_builtin_classes.h lib/sp_errno_names.h lib/sp_kernel_private.h src/call_plan.h src/value_pos.h src/value_origin.h src/implied_calls.h src/node_kinds.inc src/well_known_syms.inc src/codegen_poly.h src/repr.h src/holder.h src/node_table.h src/codegen.h src/codegen_internal.h src/types.h src/compiler.h src/analyze.h src/analyze_internal.h src/ffi_spec.h src/csplit.h src/ct_value.h src/ct_eval.h src/sp_strtab.h src/sp_strlist.h $(PLATFORM_HDRS)
 # These tables are included by a single translation unit in each build.
 SPINEL_OBJ_DIRS := build/csrc build/csrc-work build/csrc-trace build/csrc-san
 $(addsuffix /builtin_names.o,$(SPINEL_OBJ_DIRS)): src/builtin_arity.inc src/builtin_method_tables.inc src/core_class_methods.inc src/core_singleton_methods.inc src/package_facts.inc
@@ -373,20 +381,32 @@ $(addsuffix /value_pos.o,$(SPINEL_OBJ_DIRS)): src/value_pos_arms.inc src/value_p
 
 build/csrc/analyze_desugar.o build/csrc-work/analyze_desugar.o build/csrc/codegen_call.o build/csrc-work/codegen_call.o: $(wildcard src/*_method_names.inc)
 SPINEL_OBJ  = build/csrc/node_table.o build/csrc/types.o build/csrc/compiler.o \
+               build/csrc/analyze_narrow_int.o \
                build/csrc/ffi_spec.o build/csrc/ct_value.o build/csrc/ct_eval.o build/csrc/analyze_ct.o \
+               build/csrc/analyze_narrow.o \
                build/csrc/analyze.o build/csrc/analyze_util.o build/csrc/analyze_infer.o build/csrc/analyze_infer_recv.o build/csrc/analyze_desugar_sce.o build/csrc/analyze_capture.o build/csrc/analyze_ie.o \
+               build/csrc/analyze_desugar_masgn.o \
                build/csrc/analyze_cext.o build/csrc/analyze_scope.o build/csrc/analyze_pass.o build/csrc/analyze_desugar.o build/csrc/analyze_nil.o build/csrc/analyze_presence.o build/csrc/refine.o build/csrc/analyze_raise.o build/csrc/analyze_cls.o build/csrc/analyze_arm.o build/csrc/analyze_const.o build/csrc/analyze_program.o build/csrc/analyze_elab.o build/csrc/analyze_lower.o build/csrc/analyze_rbs.o build/csrc/repr.o build/csrc/holder.o build/csrc/codegen.o build/csrc/codegen_util.o build/csrc/ty_traits_check.o \
-               build/csrc/codegen_fold.o build/csrc/codegen_call.o build/csrc/codegen_call_ctor.o build/csrc/codegen_call_nil.o build/csrc/codegen_call_poly.o build/csrc/codegen_call_method.o build/csrc/codegen_call_io.o build/csrc/codegen_call_kernel.o build/csrc/codegen_call_exception.o build/csrc/codegen_call_module.o build/csrc/codegen_call_string.o build/csrc/codegen_call_class.o build/csrc/codegen_dsend.o build/csrc/codegen_call_operator.o build/csrc/codegen_call_object.o build/csrc/codegen_ops.o build/csrc/codegen_call_concurrency.o build/csrc/codegen_call_numeric.o build/csrc/codegen_call_hash.o build/csrc/codegen_call_array.o build/csrc/codegen_view.o build/csrc/builtin_ops.o build/csrc/builtin_names.o build/csrc/codegen_call_recv.o build/csrc/codegen_iter.o build/csrc/call_plan.o build/csrc/value_pos.o build/csrc/value_origin.o build/csrc/implied_calls.o build/csrc/implicit_calls.o build/csrc/codegen_poly_plan.o build/csrc/codegen_str.o \
+               build/csrc/analyze_unset.o \
+               build/csrc/codegen_fold.o build/csrc/codegen_call.o build/csrc/codegen_call_ctor.o build/csrc/codegen_call_lazy.o build/csrc/codegen_call_nil.o build/csrc/codegen_call_poly.o build/csrc/codegen_call_method.o build/csrc/codegen_call_io.o build/csrc/codegen_call_kernel.o build/csrc/codegen_call_exception.o build/csrc/codegen_call_module.o build/csrc/codegen_call_string.o build/csrc/codegen_call_class.o build/csrc/codegen_dsend.o build/csrc/codegen_call_operator.o build/csrc/codegen_call_object.o build/csrc/codegen_ops.o build/csrc/codegen_call_concurrency.o build/csrc/codegen_call_numeric.o build/csrc/codegen_call_hash.o build/csrc/codegen_call_array.o build/csrc/codegen_view.o build/csrc/builtin_ops.o build/csrc/builtin_names.o build/csrc/codegen_call_recv.o build/csrc/codegen_iter.o build/csrc/call_plan.o build/csrc/value_pos.o build/csrc/value_origin.o build/csrc/implied_calls.o build/csrc/implicit_calls.o build/csrc/codegen_poly_plan.o build/csrc/codegen_str.o \
+               build/csrc/analyze_array_or_nil.o \
                build/csrc/codegen_expr.o build/csrc/codegen_stmt.o build/csrc/csplit.o build/csrc/main.o
+SPINEL_OBJ  += build/csrc/codegen_call_refl.o
 # The decision registry (--decisions, --decisions-log; `make decisions-test`).
 SPINEL_HDRS += src/decide.h
 SPINEL_OBJ  += build/csrc/decide.o
+# Strict parameter analysis.
+SPINEL_OBJ  += build/csrc/analyze_strict.o
 # --method-table-check: the reads of the method tables made outside call_target.
 SPINEL_HDRS += src/method_table_check.h
 SPINEL_OBJ  += build/csrc/method_table_check.o
+# Lowering of respond_to? calls and probes.
+SPINEL_OBJ  += build/csrc/analyze_desugar_respond_to.o
 # The operand-order record (order_plan.c; --dump-order).
 SPINEL_HDRS += src/order_plan.h
 SPINEL_OBJ  += build/csrc/order_plan.o
+# FFI callback emission.
+SPINEL_OBJ  += build/csrc/codegen_call_ffi.o
 # --incremental: the hashes that name a unit and key its cached object.
 SPINEL_HDRS += src/sha256.h
 SPINEL_OBJ  += build/csrc/sha256.o
@@ -517,7 +537,7 @@ build/csrc/.rbs-cfg: FORCE | build/csrc
 	printf '%s\n' "$$SP_RBS_CFG" > $$t; \
 	if cmp -s $$t $@; then rm -f $$t; else mv $$t $@; fi
 
-SP_PARSE_HDRS = src/node_kinds.inc src/spinel_parse_internal.h src/ct_value.h src/pre_const.h src/node_table.h src/types.h $(PLATFORM_HDRS)
+SP_PARSE_HDRS = src/node_kinds.inc src/well_known_syms.inc src/builtin_names.h src/spinel_parse_internal.h src/ct_value.h src/pre_const.h src/node_table.h src/types.h $(PLATFORM_HDRS)
 SP_PARSE_COMMON_OBJ = build/csrc/spinel_parse.o build/csrc/prism_eval.o build/csrc/sp_snippet.o build/csrc/parse_errors.o
 SP_PARSE_OBJ = $(SP_PARSE_COMMON_OBJ) build/csrc/inline_rbs.o
 SP_PARSE_NO_RBS_OBJ = $(SP_PARSE_COMMON_OBJ) build/csrc/inline_rbs_no_rbs.o
@@ -909,7 +929,9 @@ cext-recorder-test:
 # needs a CRuby whose RbConfig flags the builder knows, and the gate stays
 # the weight it was. Run it when tools/cext-*.rb, tools/spin.rb or the
 # extension runtime changes.
-cext-build-test: bin/spin
+# spin runs bin/spinel-cext-build, beside the compiler, for a [cext.*] recipe
+# (tools/spin.rb); building spin does not need it, so the two build side by side.
+cext-build-test: bin/spin bin/spinel-cext-build
 	@CC="$(CC)" ruby test/cext/build-test.rb
 	@CC="$(CC)" ruby test/cext/extconf-test.rb
 	@CC="$(CC)" ruby test/cext/spin-build-test.rb
@@ -994,6 +1016,16 @@ $(SP_RT_NOEXC_LIB): $(RE_OBJ) $(addprefix build/noexc/,$(addsuffix .o,$(RT_MEMBE
 	$(AR_DET) ar rcs $@ $^
 $(SP_RT_NOEXC_REPORT_LIB): $(RE_OBJ) $(addprefix build/noexc-report/,$(addsuffix .o,$(RT_MEMBERS))) $(PLATFORM_OBJ)
 	$(AR_DET) ar rcs $@ $^
+# Not part of `all`: two more compiles of every runtime unit, which only a
+# host --exceptions=abort build links. `install` ships them,
+# exceptions-abort-test builds them, and spinel names this target when one
+# is missing.
+.PHONY: noexc-runtimes
+noexc-runtimes: $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
+# ...but once built, `all` keeps them current: an archive that exists is a
+# prerequisite of `all`, so a runtime change rebuilds it rather than leaving
+# a stale one for --exceptions=abort to link.
+all: $(wildcard $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB))
 
 # ---- Position-independent runtime (-fPIC) ----
 # The same sources, compiled -fPIC, for a library (--ext-init/--ext-entry)
@@ -1115,7 +1147,7 @@ include mk/wasm.mk
 include mk/newlib.mk
 include mk/emscripten.mk
 
-regexp: $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB) $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB)
+regexp: $(SP_RT_LIB) $(SP_BIGINT_NONE_OBJ) $(SP_RT_MT_LIB) $(SP_RT_NOGC_LIB) $(SP_RT_MT_NOGC_LIB)
 
 # ---- In-tree developer tools ----
 
@@ -1184,9 +1216,9 @@ bin/spinel-%: tools/%.rb tools/tool_common.rb $(SPINEL) $(SP_RT_LIB) $(SP_RT_MT_
 	$(TOOL_SPINEL) $< -o $@
 bin/spinel-bisect: tools/bisect_search.rb
 
-# Avoid scanning the corpus for builds and the gate driver. Its gate-legs
-# sub-make and any mixed invocation with a test goal still load all tests.
-ifneq ($(filter-out all $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full,$(MAKECMDGOALS)),)
+# The builds, gate driver and OpenSSL prefix probes need no corpus scan.
+# gate-legs and any mixed invocation with a test goal still load all tests.
+ifneq ($(filter-out all $(SPINEL) $(SPINEL_TIMEOUT) gate gate-full openssl-prefix-show,$(MAKECMDGOALS)),)
 include mk/test.mk
 endif
 include mk/integration.mk
@@ -1304,7 +1336,7 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/obj_array_reduce_narrows.rb -c --no-line-map -o "$$tmp/oar.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile obj_array_reduce_narrows)"; exit 1; }; \
 	awk '/^struct sp_Bin_s \{/,/^\}/' "$$tmp/oar.c" | grep -Fq 'sp_PtrArray * iv_cells;' || { echo "infer-test: FAIL (a reduce or an inject over an Array of one class kept it boxed)"; ok=0; }; \
 	$(SPINEL) test/ivar_never_set_reads_nil.rb -c --no-line-map -o "$$tmp/insn.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (ivar_never_set_reads_nil: -c)"; ok=0; }; \
-	awk '/^struct sp_Board_s \{/,/^\}/' "$$tmp/insn.c" | grep -Fq 'sp_int iv_size;' && grep -q '^static void sp_Game_initialize(sp_Game \*self, sp_oint lv_size' "$$tmp/insn.c" && grep -q 'sp_int sp_Game_limit(sp_Game \*self)' "$$tmp/insn.c" || { echo "infer-test: FAIL (an ivar nothing sets read untyped and boxed what it reached)"; ok=0; }; \
+	awk '/^struct sp_Board_s \{/,/^\}/' "$$tmp/insn.c" | grep -Fq 'sp_int iv_size;' && grep -Eq '^static (inline SP_ALWAYS_INLINE )?void sp_Game_initialize\(sp_Game \*self, sp_oint lv_size' "$$tmp/insn.c" && grep -q 'sp_int sp_Game_limit(sp_Game \*self)' "$$tmp/insn.c" || { echo "infer-test: FAIL (an ivar nothing sets read untyped and boxed what it reached)"; ok=0; }; \
 	$(SPINEL) test/infer/object_array_unnamed_method.rb -c --no-line-map -o "$$tmp/oau.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile object_array_unnamed_method)"; exit 1; }; \
 	awk '/^struct sp_Store_s \{/,/^\}/' "$$tmp/oau.c" | grep -Fq 'sp_PtrArray * iv_items;' || { echo "infer-test: FAIL (a select a method nothing names answers kept an Array of one class boxed)"; ok=0; }; \
 	$(SPINEL) test/infer/object_array_dead_dynamic_read.rb -c --no-line-map -o "$$tmp/oad.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile object_array_dead_dynamic_read)"; ok=0; }; \
@@ -1561,6 +1593,9 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	$(SPINEL) test/subdispatch_box_in_call.rb -c --no-line-map -o "$$tmp/sbc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (subdispatch_box_in_call: -c)"; ok=0; }; \
 	grep -qE '\(\{ sp_RbVal _t[0-9]+ = sp_box_nullable_obj_dyn\(\(void \*\)\(lv_B[0-9]+_[0-9]+_shape\), 0\); sp_int _t[0-9]+ = lv_B[0-9]+_[0-9]+_i;' "$$tmp/sbc.c" && \
 	! grep -qE '_gcf\.v\[[0-9]+\] = sp_box_nullable_obj_dyn\(\(void \*\)\(lv_B[0-9]+_[0-9]+_(shape|s)\)' "$$tmp/sbc.c" || { echo "infer-test: FAIL (a subclass dispatch's receiver, a local its call leaves bound, is boxed into the frame's roots ahead of the call)"; ok=0; }; \
+	$(SPINEL) test/subdispatch_copy_unrooted.rb -c --no-line-map -o "$$tmp/scu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (subdispatch_copy_unrooted: -c)"; ok=0; }; \
+	grep -qE '_gcf\.v\[[0-9]+\] = sp_box_nullable_obj_dyn\(\(void \*\)\(\(lv_a\)->iv_shape\), 0\);' "$$tmp/scu.c" || { echo "infer-test: FAIL (a subclass dispatch's box of a call's answer lost its root)"; ok=0; }; \
+	grep -qE '\(\{ sp_RbVal _t[0-9]+ = _gcf\.v\[[0-9]+\]; sp_int _t[0-9]+ = lv_B[0-9]+_[0-9]+_i; sp_int _t[0-9]+ = 0; switch \(_t[0-9]+\.cls_id\)' "$$tmp/scu.c" || { echo "infer-test: FAIL (a subclass dispatch roots its copy of a box its hold already rooted)"; ok=0; }; \
 	$(SPINEL) test/frame_slot_pointer_temp.rb -c --no-line-map -o "$$tmp/fsp.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (frame_slot_pointer_temp: -c)"; ok=0; }; \
 	grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); _gcf\.v\[[0-9]+\] = SP_GC_SLOT_PTR\(_t[0-9]+\);' "$$tmp/fsp.c" && \
 	! grep -qE 'sp_Node \* _t[0-9]+ = sp_pick\(lv_i\); SP_GC_ROOT\(' "$$tmp/fsp.c" || { echo "infer-test: FAIL (a pointer temporary's root inside a loop is a push and a pop where a frame slot can hold it)"; ok=0; }; \
@@ -1577,6 +1612,10 @@ infer-test-1: $(SPINEL) $(SP_RT_LIB)
 	grep -A1 'sp_Maker \* _t[0-9]* = sp_Maker_new(lv_k);' "$$tmp/fsp.c" | grep -q 'SP_GC_ROOT(_t' || { echo "infer-test: FAIL (a frame slot holds a temporary in a rescued body: a raise leaves it past the slot's clear, where the landing drops a root)"; ok=0; }; \
 	$(SPINEL) test/infer/hash_one_class_each_value.rb -c --no-line-map -o "$$tmp/hoc.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hash_one_class_each_value: -c)"; ok=0; }; \
 	grep -q 'sp_Item \* lv_B[0-9]*_[A-Za-z0-9_]*_it' "$$tmp/hoc.c" && grep -q 'sp_Item_describe((sp_Item \*)lv_B[0-9]*_[A-Za-z0-9_]*_it)' "$$tmp/hoc.c" || { echo "infer-test: FAIL (#4846 a one-class hash's each_value is not typed)"; ok=0; }; \
+	$(SPINEL) test/hc_store_targeted_refresh.rb -c --no-line-map -o "$$tmp/hstr.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hc_store_targeted_refresh: -c)"; ok=0; }; \
+	grep -Eq 'sp_IntArray_set\(lv_a, _t[0-9]+, _t[0-9]+\), _SP_HCRI[0-9]+\(lv_a\)' "$$tmp/hstr.c" || { echo "infer-test: FAIL (a store's slow path in a cached loop reads every cached header again, not its receiver's)"; ok=0; }; \
+	grep -Eq 'sp_FloatArray_set\(lv_f, _t[0-9]+, _t[0-9]+\), _SP_HCRF[0-9]+\(lv_f\)' "$$tmp/hstr.c" || { echo "infer-test: FAIL (a Float store's slow path in a cached loop reads every cached header again, not its receiver's)"; ok=0; }; \
+	grep -Eq '\), _SP_HCRI[0-9]+\(_t[0-9]+\); \}' "$$tmp/hstr.c" || { echo "infer-test: FAIL (an op-write's slow path in a cached loop reads every cached header again, not its receiver's)"; ok=0; }; \
 	$(SPINEL) test/hash_one_class_value_unbox.rb -c --no-line-map -o "$$tmp/hcu.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (hash_one_class_value_unbox: -c)"; ok=0; }; \
 	awk '/^static inline void \*sp_poly_unbox_cls\(.*\)\{/,/^}/' "$$tmp/hcu.c" > "$$tmp/hcu_u.c"; \
 	grep -Eq 'sp_poly_unbox_cls\(sp_StrPolyHash_get\(lv_h, (lv_B[0-9]*_[A-Za-z0-9_]*_key|\(lv_B[0-9]*_[A-Za-z0-9_]*_key \? sp_String_cstr\(lv_B[0-9]*_[A-Za-z0-9_]*_key\) : NULL\)|sp_strbuf_read\(lv_B[0-9]*_[A-Za-z0-9_]*_key\))\), 0,' "$$tmp/hcu.c" && grep -q 'v.cls_id==cls))return v.v.p;' "$$tmp/hcu_u.c" && ! grep -q 'sp_class_le' "$$tmp/hcu_u.c" || { echo "infer-test: FAIL (a one-class Hash's object read walks the class chain instead of checking the class id inline)"; ok=0; }; \
@@ -1915,6 +1954,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	$(SPINEL) test/while_tail_nil_object.rb -c --no-line-map -o "$$tmp/wto.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (while_tail_nil_object: -c)"; ok=0; }; \
 	grep -qE '^static inline sp_Hit \* sp_rb_scan\(sp_String \* lv_s, sp_String \* lv_ch\);$$' "$$tmp/wto.c" && grep -qE '^static inline sp_Mark \* sp_rb_mark\(sp_int lv_n\);$$' "$$tmp/wto.c" && \
 	grep -qE '^static inline sp_Cell \* sp_rb_cell\(sp_int lv_n\);$$' "$$tmp/wto.c" || { echo "infer-test: FAIL (while_tail_nil_object: a method that returns an object early and ends in a loop boxed its value or took it by value, losing the nil)"; ok=0; }; \
+	$(SPINEL) test/file_open_block_value.rb -c --no-line-map -o "$$tmp/fob.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (file_open_block_value: -c)"; ok=0; }; \
+	grep -qE '^static (inline |[A-Z_]+ )*void sp_PredWriter_s_write_scalar\(.*\);$$' "$$tmp/fob.c" && grep -qE '^static (inline |[A-Z_]+ )*sp_int sp_line_count\(.*\);$$' "$$tmp/fob.c" && grep -qE '^static (inline |[A-Z_]+ )*sp_oint sp_maybe\(.*\);$$' "$$tmp/fob.c" || { echo "infer-test: FAIL (file_open_block_value: File.open with a block boxed its block's value)"; ok=0; }; \
 	rm -rf "$$tmp/rfsig" && mkdir -p "$$tmp/rfsig" && $(SPINEL) test/infer/rbs_seed_ivar_fresh_array.rb --emit-rbs -o "$$tmp/rfsig/rf.rbs" >/dev/null 2>&1 && \
 	  $(SPINEL) test/infer/rbs_seed_ivar_fresh_array.rb --rbs "$$tmp/rfsig" -o "$$tmp/rf" >/dev/null 2>&1 && "$$tmp/rf" > "$$tmp/rf.out" 2>&1 && cmp -s "$$tmp/rf.out" test/infer/rbs_seed_ivar_fresh_array.rb.expected || { echo "infer-test: FAIL (--rbs with rbs_seed_ivar_fresh_array's own --emit-rbs refused a new typed Array stored into an Array[untyped] ivar)"; ok=0; }; \
 	$(SPINEL) test/abstract_raise_by_value.rb -c --no-line-map -o "$$tmp/arv.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (abstract_raise_by_value: -c)"; ok=0; }; \
@@ -2100,6 +2141,8 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Model"' "$$tmp/ojso.json" || { echo "infer-test: FAIL (an operator write on a scalar slot the class facts do not follow denied every join)"; ok=0; }; \
 	$(SPINEL) test/obj_join_scalar_elem_store.rb --emit-types -o "$$tmp/ojse.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_scalar_elem_store)"; ok=0; }; \
 	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Model"' "$$tmp/ojse.json" || { echo "infer-test: FAIL (a scalar stored into an element or a variable the class facts do not follow denied every join)"; ok=0; }; \
+	$(SPINEL) test/obj_join_respond_to_module_method.rb --emit-types -o "$$tmp/ojrm.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_respond_to_module_method)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@model","type":"obj_Model"' "$$tmp/ojrm.json" || { echo "infer-test: FAIL (a respond_to? or a method lookup on a module denied every join)"; ok=0; }; \
 	$(SPINEL) test/obj_join_protocol_subclass.rb --emit-types -o "$$tmp/ojps.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_protocol_subclass)"; ok=0; }; \
 	grep -q '"kind":"DefNode","name":"weight",.*"signature":"(Integer) -> untyped"' "$$tmp/ojps.json" && grep -q '"kind":"DefNode","name":"tag",.*"signature":"(Integer) -> untyped"' "$$tmp/ojps.json" && grep -q '"kind":"DefNode","name":"rank",.*"signature":"(Integer) -> untyped"' "$$tmp/ojps.json" || { echo "infer-test: FAIL (two subclasses answering a run-time protocol were joined at their class)"; ok=0; }; \
 	$(SPINEL) test/obj_join_object_method_subclass.rb --emit-types -o "$$tmp/ojom.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_object_method_subclass)"; ok=0; }; \
@@ -2108,6 +2151,16 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	grep -q '"kind":"DefNode","name":"mk",.*"signature":"(Integer) -> Coin"' "$$tmp/ojel.json" || { echo "infer-test: FAIL (an element read written into a local denied the join of its Array's classes)"; ok=0; }; \
 	grep -q '"line":16,"col":0,.*"kind":"LocalVariableWriteNode","name":"arr","type":"obj_array"' "$$tmp/ojel.json" || { echo "infer-test: FAIL (an Array of two subclasses' objects read back into a local is no object Array)"; ok=0; }; \
 	grep -q '"line":17,"col":0,.*"kind":"LocalVariableWriteNode","name":"x","type":"obj_Coin"' "$$tmp/ojel.json" || { echo "infer-test: FAIL (an element read back into a local is not typed as the shared class)"; ok=0; }; \
+	$(SPINEL) test/obj_join_scalar_elem_op_write.rb --emit-types -o "$$tmp/ojeo.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_scalar_elem_op_write)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@members","type":"obj_array"' "$$tmp/ojeo.json" || { echo "infer-test: FAIL (an operator write on an element of a Float Array, an Integer Hash or a String Array denied every join)"; ok=0; }; \
+	$(SPINEL) test/obj_join_apart_class_push.rb --emit-types -o "$$tmp/ojap.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_apart_class_push)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@members","type":"obj_array"' "$$tmp/ojap.json" || { echo "infer-test: FAIL (an object of a class apart from the join pushed into another Array denied it)"; ok=0; }; \
+	$(SPINEL) test/obj_join_box_push.rb --emit-types -o "$$tmp/ojbp.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_box_push)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@members","type":"obj_array"' "$$tmp/ojbp.json" || { echo "infer-test: FAIL (a box pushed into another Array denied every join)"; ok=0; }; \
+	$(SPINEL) test/obj_join_renarrowed_store.rb --emit-types -o "$$tmp/ojrs.json" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-types on obj_join_renarrowed_store)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@members","type":"obj_array"' "$$tmp/ojrs.json" || { echo "infer-test: FAIL (a store of a value boxed until the re-narrow denied every join)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@all","type":"poly_array"' "$$tmp/ojap.json" || { echo "infer-test: FAIL (an object of a class apart from the join pushed into the joined Array left it typed)"; ok=0; }; \
+	grep -q '"kind":"InstanceVariableWriteNode","name":"@all","type":"poly_array"' "$$tmp/ojbp.json" || { echo "infer-test: FAIL (a box pushed into the joined Array left it typed)"; ok=0; }; \
 	grep -q '"line":16,"col":4,.*"kind":"CallNode","name":"widen","dispatch":"direct","callee":"widen"' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a direct call names its callee)"; ok=0; }; \
 	grep -q '"line":13,"col":19,.*"kind":"CallNode","name":"dist2","dispatch":"switch","candidates":\["Point#dist2"\]' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a switch lists its candidate defs)"; ok=0; }; \
 	grep -q '"kind":"DefNode","name":"dist2",.*"owner":"Point","signature":"(untyped) -> Integer","widened":true' "$$tmp/et.json" || { echo "infer-test: FAIL (--emit-types: a def carries its owner and signature)"; ok=0; }; \
@@ -2224,13 +2277,13 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	$(SPINEL) test/infer/emit_rbs_nullable.rb --emit-rbs -o "$$tmp/enl.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_nullable)"; ok=0; }; \
 	grep -q 'def find: (Array\[Integer\], Integer) -> Integer?$$' "$$tmp/enl.rbs" && grep -q 'def name_at: (Array\[String\], Integer) -> String?$$' "$$tmp/enl.rbs" && grep -q 'def size_of: (Array\[Integer\]) -> Integer$$' "$$tmp/enl.rbs" && grep -q 'def label: (?Integer?, ?k: Integer?) -> String$$' "$$tmp/enl.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote a value that may be nil without ?, or one that cannot be nil with it)"; cat "$$tmp/enl.rbs"; ok=0; }; \
 	$(SPINEL) test/infer/emit_rbs_nullable_elements.rb --emit-rbs -o "$$tmp/ene.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_nullable_elements)"; ok=0; }; \
-	grep -q 'def total: (Array\[Float?\]) -> ' "$$tmp/ene.rbs" && grep -q 'def count: (Array\[String?\]) -> Integer$$' "$$tmp/ene.rbs" && grep -q 'def holed: () -> Array\[Integer?\]$$' "$$tmp/ene.rbs" && grep -q 'def plain: (Array\[Integer\]) -> Integer$$' "$$tmp/ene.rbs" && grep -q '^  @names: Array\[String?\]$$' "$$tmp/ene.rbs" && grep -q 'attr_reader names: Array\[String?\]$$' "$$tmp/ene.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote an Array element that may be nil without ?, or one that cannot be nil with it)"; cat "$$tmp/ene.rbs"; ok=0; }; \
+	grep -q 'def total: (Array\[Float?\]) -> ' "$$tmp/ene.rbs" && grep -q 'def count: (Array\[String?\]) -> Integer$$' "$$tmp/ene.rbs" && grep -q 'def holed: () -> Array\[Integer?\]$$' "$$tmp/ene.rbs" && grep -q 'def plain: (Array\[Integer\]) -> Integer$$' "$$tmp/ene.rbs" && grep -q '^  @names: Array\[String?\]$$' "$$tmp/ene.rbs" && grep -q 'attr_reader names: Array\[String?\]$$' "$$tmp/ene.rbs" && grep -q '^  attr_reader values: Array\[Integer?\]$$' "$$tmp/ene.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote an Array element that may be nil without ?, or one that cannot be nil with it)"; cat "$$tmp/ene.rbs"; ok=0; }; \
 	mkdir -p "$$tmp/enesig" && cp "$$tmp/ene.rbs" "$$tmp/enesig/" && $(SPINEL) test/infer/emit_rbs_nullable_elements.rb --rbs "$$tmp/enesig" -o "$$tmp/ene" >/dev/null 2>&1 && "$$tmp/ene" | cmp -s - test/infer/emit_rbs_nullable_elements.rb.expected || { echo "infer-test: FAIL (--rbs read back emit_rbs_nullable_elements's own --emit-rbs to another answer)"; ok=0; }; \
 	$(SPINEL) test/infer/emit_rbs_uncalled_methods.rb --emit-rbs -o "$$tmp/eum.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_uncalled_methods)"; ok=0; }; \
 	grep -q '^  def unused_reset: ' "$$tmp/eum.rbs" && grep -q '^  def unused_scale: ' "$$tmp/eum.rbs" && grep -q '^  def unused_helper: ' "$$tmp/eum.rbs" && grep -q '^  def self.unused_build: ' "$$tmp/eum.rbs" || { echo "infer-test: FAIL (--emit-rbs left out a method nothing calls)"; cat "$$tmp/eum.rbs"; ok=0; }; \
 	$(SPINEL) test/infer/emit_rbs_uncalled_methods.rb --emit-types -o "$$tmp/eum.json" >/dev/null 2>&1 && [ "$$(grep -c '"kind":"DefNode"' "$$tmp/eum.json")" = 6 ] || { echo "infer-test: FAIL (--emit-types left out the def of a method nothing calls)"; ok=0; }; \
 	$(SPINEL) test/infer/emit_rbs_range_float_end.rb --emit-rbs -o "$$tmp/erf.rbs" >/dev/null 2>&1 || { echo "infer-test: FAIL (--emit-rbs on emit_rbs_range_float_end)"; ok=0; }; \
-	grep -q 'def span: (Range\[Integer | Float\]) -> untyped$$' "$$tmp/erf.rbs" && grep -q 'def width: (Range\[Integer | Float\]) -> Integer$$' "$$tmp/erf.rbs" && grep -q '^  @r: Range\[Integer | Float\]$$' "$$tmp/erf.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote a Range with a Float end as Range[Integer], or a value read from its end as Integer)"; cat "$$tmp/erf.rbs"; ok=0; }; \
+	grep -q 'def span: (Range\[Integer | Float\]) -> untyped$$' "$$tmp/erf.rbs" && grep -q 'def width: (Range\[Integer | Float\]) -> untyped' "$$tmp/erf.rbs" && grep -q '^  @r: Range\[Integer | Float\]$$' "$$tmp/erf.rbs" || { echo "infer-test: FAIL (--emit-rbs wrote a Range with a Float end as Range[Integer], or a value read from its end as Integer)"; cat "$$tmp/erf.rbs"; ok=0; }; \
 	mkdir -p "$$tmp/erfsig" && cp "$$tmp/erf.rbs" "$$tmp/erfsig/" && $(SPINEL) test/infer/emit_rbs_range_float_end.rb --rbs "$$tmp/erfsig" -o "$$tmp/erf" >/dev/null 2>&1 && "$$tmp/erf" | cmp -s - test/infer/emit_rbs_range_float_end.rb.expected || { echo "infer-test: FAIL (--rbs read back emit_rbs_range_float_end's own --emit-rbs to another answer)"; ok=0; }; \
 	$(SPINEL) test/infer/emit_rbs_range_constructor.rb --emit-rbs -o "$$tmp/erc.rbs" >/dev/null 2>&1 && \
 	  grep -Fxq '  def endpoint: (Range[Integer | Float]) -> untyped' "$$tmp/erc.rbs" && \
@@ -2264,15 +2317,24 @@ infer-test-2: $(SPINEL) $(SP_RT_LIB) $(if $(RBS_EXTRACT_TARGET),rbs-seed-extract
 	rm -rf "$$tmp/uhsig" && mkdir -p "$$tmp/uhsig" && $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --emit-rbs -o "$$tmp/uhsig/uh.rbs" >/dev/null 2>&1 && \
 	  $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --rbs "$$tmp/uhsig" -o "$$tmp/uh" >/dev/null 2>&1 && "$$tmp/uh" > "$$tmp/uh.out" 2>&1 && cmp -s "$$tmp/uh.out" test/infer/rbs_untyped_hash_reads_back.rb.expected && \
 	  $(SPINEL) test/infer/rbs_untyped_hash_reads_back.rb --rbs "$$tmp/uhsig" --emit-rbs -o "$$tmp/uh2.rbs" >/dev/null 2>&1 && cmp -s "$$tmp/uhsig/uh.rbs" "$$tmp/uh2.rbs" || { echo "infer-test: FAIL (--rbs read rbs_untyped_hash_reads_back's own Hash[untyped, untyped] as no Hash: refused, or the next --emit-rbs wrote another signature)"; ok=0; }; \
+	$(SPINEL) test/object_array_ivar_dup.rb --warn-widen -c --no-line-map -o "$$tmp/oad.c" 2> "$$tmp/oad.err" >/dev/null || { echo "infer-test: FAIL (compile object_array_ivar_dup)"; cat "$$tmp/oad.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/oad.err" || ! grep -q 'sp_PtrArray \* iv_jobs;' "$$tmp/oad.c"; then echo "infer-test: FAIL (an Array[Transport] instance variable with dup among its uses is an array of pointers)"; cat "$$tmp/oad.err"; ok=0; fi; \
 	for t in warn_widen_inject_answered_natively warn_widen_minmax_answered_natively warn_widen_clamp_unemitted_copy warn_widen_initialize_nil_last warn_widen_mutex_synchronize_value warn_widen_include_in_reopening warn_widen_inline_rbs_thread_primitives; do \
 	  $(SPINEL) test/$$t.rb --warn-widen -c -o "$$tmp/wwn.c" 2> "$$tmp/wwn.err" >/dev/null || { echo "infer-test: FAIL (compile $$t)"; cat "$$tmp/wwn.err"; ok=0; }; \
 	  if grep -q ': warning: ' "$$tmp/wwn.err"; then echo "infer-test: FAIL (--warn-widen named a slot the C does not hold: a builtin's body no function or splice has, a void initialize's return, or a hidden method the program did not write; $$t)"; cat "$$tmp/wwn.err"; ok=0; fi; \
 	  $(SPINEL) test/$$t.rb --emit-types -o "$$tmp/wwn.json" >/dev/null 2>&1 && ! grep -q 'widened to untyped' "$$tmp/wwn.json" || { echo "infer-test: FAIL (--emit-types named a slot the C does not hold; $$t)"; ok=0; }; \
 	done; \
+	$(SPINEL) test/warn_widen_unreached_method_local.rb --warn-widen -c -o "$$tmp/wur.c" 2> "$$tmp/wur.err" >/dev/null || { echo "infer-test: FAIL (compile warn_widen_unreached_method_local)"; cat "$$tmp/wur.err"; ok=0; }; \
+	if grep -q ': warning: ' "$$tmp/wur.err" || ! grep -q 'sp_int sp_sq(sp_int lv_x)' "$$tmp/wur.c"; then echo "infer-test: FAIL (a call in a method no call reaches does not widen the method it names, and --warn-widen names no slot of a method the C does not hold)"; cat "$$tmp/wur.err"; ok=0; fi; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (2 of 3)"; else exit 1; fi
 infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	@tmp=$$(mktemp -d /tmp/spinel-infer.XXXXXX); ok=1; \
+	for t in file_open_block_typed_each_user_each file_open_block_typed_each_io_buffer; do \
+	$(SPINEL) test/$$t.rb -c --no-line-map -o "$$tmp/$$t.c" >/dev/null 2>&1 || { echo "infer-test: FAIL ($$t: -c)"; ok=0; }; \
+	awk '/^static[^;]* sp_write_values\(.*\{$$/,/^\}/' "$$tmp/$$t.c" | grep -q 'lv_values' || { echo "infer-test: FAIL ($$t: write_values not found in the C)"; ok=0; }; \
+	! awk '/^static[^;]* sp_write_values\(.*\{$$/,/^\}/' "$$tmp/$$t.c" | grep -q 'sp_proc_call(' || { echo "infer-test: FAIL ($$t: a typed Array's each in File.open's block lifted the block to a Proc because some class has a yielding each)"; ok=0; }; \
+	done; \
 	$(SPINEL) test/warn_widen_include_in_reopening.rb --emit-types -o "$$tmp/wwi.json" >/dev/null 2>&1 && \
 	  [ "$$(grep -c '"kind":"RequiredParameterNode","name":"byte"' "$$tmp/wwi.json")" = 1 ] && grep -q '"kind":"RequiredParameterNode","name":"byte","type":"int"' "$$tmp/wwi.json" || { echo "infer-test: FAIL (--emit-types gave a record of the hidden method behind an include's copy at the module method's parameter)"; ok=0; }; \
 	$(SPINEL) test/warn_widen_find_ifnone_spliced.rb --warn-widen -c -o "$$tmp/wwf.c" 2> "$$tmp/wwf.err" >/dev/null || { echo "infer-test: FAIL (compile warn_widen_find_ifnone_spliced)"; cat "$$tmp/wwf.err"; ok=0; }; \
@@ -2358,7 +2420,8 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	awk '/^struct sp_Mapped_s \{/,/^\}/' "$$tmp/cww.c" | grep -Fq 'sp_PtrArray * iv_hidden;' || { echo "infer-test: FAIL (the Array a map walks without handing it on stayed boxed)"; ok=0; }; \
 	awk '/^struct sp_OuterRead_s \{/,/^\}/' "$$tmp/cww.c" | grep -Fq 'sp_PolyArray * iv_hidden;' || { echo "infer-test: FAIL (an each whose own value is read narrowed its receiver)"; ok=0; }; \
 	awk '/^struct sp_OuterRead_s \{/,/^\}/' "$$tmp/cww.c" | grep -Fq 'sp_PtrArray * iv_output;' || { echo "infer-test: FAIL (the inner walk of an each whose own value is read stayed boxed)"; ok=0; }; \
-	awk '/^struct sp_OwnEach_s \{/,/^\}/' "$$tmp/cww.c" | grep -Fq 'sp_PolyArray * iv_output;' || { echo "infer-test: FAIL (the walk ending the block of a program's own each narrowed)"; ok=0; }; \
+	awk '/^struct sp_OwnEach_s \{/,/^\}/' "$$tmp/cww.c" | grep -Fq 'sp_PtrArray * iv_output;' || { echo "infer-test: FAIL (the walk ending the block of a program's own each that drops the block's value stayed boxed)"; ok=0; }; \
+	awk '/^struct sp_OwnKeep_s \{/,/^\}/' "$$tmp/cww.c" | grep -Fq 'sp_PolyArray * iv_output;' || { echo "infer-test: FAIL (the walk ending the block of a program's own each that keeps the block's value narrowed)"; ok=0; }; \
 	$(SPINEL) test/nested_table_iter.rb -c --no-line-map -o "$$tmp/nti.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile nested_table_iter)"; exit 1; }; \
 	grep -Eq 'sp_mul\(sp_PtrArray \* *lv_a, sp_PtrArray \* *lv_b\)' "$$tmp/nti.c" || { echo "infer-test: FAIL (a nested table passed as a method argument stayed boxed)"; grep -E 'sp_mul\(' "$$tmp/nti.c" | head -1; ok=0; }; \
 	grep -Eq 'sp_FloatArray \* *lv_B[0-9]*_[A-Za-z0-9_]*_bj' "$$tmp/nti.c" || { echo "infer-test: FAIL (each_with_index on that argument did not yield a float row)"; ok=0; }; \
@@ -2401,6 +2464,8 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	else echo "infer-test: FAIL (compile method_capture_boxed_arg_hash_param)"; ok=0; fi; \
 	$(SPINEL) test/builtin_reopen_yield_tap.rb -c --no-line-map -o "$$tmp/ryt.c" >/dev/null 2>"$$tmp/ryt.err" || { echo "infer-test: FAIL (compile builtin_reopen_yield_tap)"; ok=0; }; \
 	! grep -q 'did not converge' "$$tmp/ryt.err" || { echo "infer-test: FAIL (a tap or then of a String, Symbol, Float or Range reopen typed its block parameter as the receiver and as the method's yield on alternate rounds: the fixpoint ran to its cap)"; ok=0; }; \
+	$(SPINEL) test/user_tap_then_literal_block.rb -c --no-line-map -o "$$tmp/utb.c" >/dev/null 2>"$$tmp/utb.err" || { echo "infer-test: FAIL (compile user_tap_then_literal_block)"; ok=0; }; \
+	! grep -q 'did not converge' "$$tmp/utb.err" || { echo "infer-test: FAIL (a user-defined tap, then or yield_self did not settle its block parameter type)"; ok=0; }; \
 	SP_FIXPOINT_LOG=1 $(SPINEL) test/infer/mutator_rebind_in_proc_converges.rb -c --no-line-map -o "$$tmp/mrr.c" >/dev/null 2>"$$tmp/mrr.err" || { echo "infer-test: FAIL (compile mutator_rebind_in_proc_converges)"; ok=0; }; \
 	! grep -q 'did not converge' "$$tmp/mrr.err" || { echo "infer-test: FAIL (a String mutator's receiver snapshot inside a proc was rebound to a fresh snapshot every round: the fixpoint ran to its cap)"; ok=0; }; \
 	$(SPINEL) test/param_object_index_write_converges.rb -c --no-line-map -o "$$tmp/poi.c" >/dev/null 2>"$$tmp/poi.err" || { echo "infer-test: FAIL (compile param_object_index_write_converges)"; ok=0; }; \
@@ -2429,6 +2494,8 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	case "$$rounds" in ''|*[!0-9]*) echo "infer-test: FAIL (no fixpoint round count for module_ivar_object_array_converges)"; ok=0;; \
 	  *) [ "$$rounds" -lt 128 ] || { echo "infer-test: FAIL (a module's ivar write widened the includer's narrowed object array every round: the fixpoint ran to its cap)"; ok=0; };; \
 	esac; \
+	$(SPINEL) test/push_through_alias_types_empty.rb -c --no-line-map -o "$$tmp/pta.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (push_through_alias_types_empty did not compile)"; ok=0; }; \
+	[ "$$(grep -c 'sp_PolyArray \* lv_' "$$tmp/pta.c")" = 2 ] && [ "$$(grep -c 'sp_IntArray \* lv_ek = ' "$$tmp/pta.c")" = 2 ] && grep -q 'sp_IntArray \* iv_elig;' "$$tmp/pta.c" && grep -q 'sp_StrArray \* lv_c = ' "$$tmp/pta.c" || { echo "infer-test: FAIL (push_through_alias_types_empty: a push through a local naming an empty [] left it the general Array)"; ok=0; }; \
 	rounds=$$(SP_FIXPOINT_LOG=1 $(SPINEL) test/infer/const_array_new_object_table_converges.rb -c --no-line-map -o "$$tmp/cao.c" 2>&1 | sed -n 's/^\[fp\] rounds=\([0-9]*\).*/\1/p' | tail -1); \
 	case "$$rounds" in ''|*[!0-9]*) echo "infer-test: FAIL (no fixpoint round count for const_array_new_object_table_converges)"; ok=0;; \
 	  *) [ "$$rounds" -lt 128 ] || { echo "infer-test: FAIL (a constant written Array.new(n) { Obj.new } was widened back to the general Array every round: the fixpoint ran to its cap)"; ok=0; };; \
@@ -2571,6 +2638,21 @@ infer-test-3: $(SPINEL) $(SP_RT_LIB)
 	grep -qE '^static [^(]*sp_PtrArray \* sp_build\(' "$$tmp/ftra.c" && grep -qE '^static [^(]*sp_float sp_total\(sp_PtrArray \*' "$$tmp/ftra.c" || { echo "infer-test: FAIL (float_table_row_alias_opassign: row = t[i] beside an op-assign through each's row grouped the table with its rows and boxed both)"; ok=0; }; \
 	$(SPINEL) test/int_table_row_alias_opassign.rb -c --no-line-map -o "$$tmp/itra.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (int_table_row_alias_opassign: -c)"; ok=0; }; \
 	grep -qE '^static [^(]*sp_int sp_widths\(sp_PtrArray \*' "$$tmp/itra.c" || { echo "infer-test: FAIL (int_table_row_alias_opassign: a top-level table read as the general Array decided the table's site kind and boxed it with its rows)"; ok=0; }; \
+	$(SPINEL) --dump-repr test/infer/symbol_may_nil.rb > "$$tmp/smn.repr" 2>/dev/null || { echo "infer-test: FAIL (symbol_may_nil: --dump-repr)"; ok=0; }; \
+	grep -Fqx 'ivar SymBox @s: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'ivar SymBox @t: scalar ty=symbol' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil s: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil x: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil_calls s: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil_calls y: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_maybe_nil_calls z: scalar ty=symbol may_nil' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_never_nil s: scalar ty=symbol' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_never_nil x: scalar ty=symbol' "$$tmp/smn.repr" && \
+	grep -Fqx 'local sym_never_nil y: scalar ty=symbol' "$$tmp/smn.repr" || { echo "infer-test: FAIL (symbol_may_nil: Repr.may_nil missed nilable Symbol or over-marked definite Symbol)"; ok=0; }; \
+	$(SPINEL) test/oa_elem_call_on_narrowed_slot.rb -c --no-line-map -o "$$tmp/oec.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile oa_elem_call_on_narrowed_slot)"; ok=0; }; \
+	[ "$$(grep -c 'sp_PtrArray \* lv_bt = ' "$$tmp/oec.c")" = 4 ] && grep -q 'sp_Store_sum(sp_Store \*self, sp_IOBuffer \* lv_buf' "$$tmp/oec.c" || { echo "infer-test: FAIL (oa_elem_call_on_narrowed_slot: an Array of what a method answers on an element of a one-class Array stayed boxed)"; ok=0; }; \
+	$(SPINEL) test/oa_elem_call_beside_open_box.rb -c --no-line-map -o "$$tmp/oeb.c" >/dev/null 2>&1 || { echo "infer-test: FAIL (compile oa_elem_call_beside_open_box)"; ok=0; }; \
+	grep -q 'sp_PolyArray \* lv_bt = ' "$$tmp/oeb.c" || { echo "infer-test: FAIL (oa_elem_call_beside_open_box: a call's class narrowed an Array beside a box its facts leave open)"; ok=0; }; \
 	rm -rf "$$tmp"; \
 	if [ $$ok -eq 1 ]; then echo "infer-test: pass (3 of 3)"; else exit 1; fi
 
@@ -3695,9 +3777,11 @@ MUTATOR_ARG_METHODS_LIMIT ?= 2.6
 # the next call's question whether its receiver may hold such a Class value
 # (poly_recv_cmethod_answers) built the receiver walk's indexes for the
 # whole program again: 3.75x at 2x the classes and methods; 2.22x with the
-# calls yet to come all asked at the first ask after a rewrite. What is
-# left above 2x is each call's pass over the classes for its arms. The
-# limit sits between them.
+# calls yet to come all asked at the first ask after a rewrite. Each call
+# then asked every class whether it takes an arm of its own, which was most
+# of the pass once its other steps were indexed: 2.87x; 1.95x with the
+# classes that may listed once per name (enum_arm_classes). The limit sits
+# between them.
 BOXED_CLASS_ENUM_CALLS_LIMIT ?= 2.8
 # N classes, each with a class method making ten calls through other
 # classes' constants, in a program that requires the ffi package and has a
@@ -3750,7 +3834,10 @@ RECONCILE_WIDENING_LIMIT ?= 2.5
 # the method-backstops phase's work, where the bindings ask the literals the
 # rows may be. Kept only until the next binding that set a parameter's type,
 # their walks were asked again after each: 2.96x at 2x the methods; 2.00x
-# kept while what the walk reads stands (container_kept).
+# kept while what the walk reads stands (container_kept). Each method's
+# `x.size` on a boxed value also asks whether the program makes an endless
+# Range or an Enumerator of no fixed size: 3.82x where each ask walked every
+# call of the program for the nodes that may (an_open_range_sites).
 CONTAINER_LITERAL_BINDS_LIMIT ?= 2.3
 # N exclusive-arm `unless defined?(C_i)` guards
 # (test/scale/engine_absent_guards.sh), compiled to C at N=100 and N=200:
@@ -3789,6 +3876,36 @@ UNREAD_NAME_SITES_LIMIT ?= 5.0
 # that cuts nothing it holds (umk_edit_begin), 2.13x. The limit sits
 # between them.
 COMPUTED_DEFINER_MACROS_LIMIT ?= 2.4
+# N classes each writing its own ivar in initialize and calling NilClass
+# methods on a typed object local and ivar reader
+# (test/scale/nilable_object_nil_methods.sh), compiled to C at N=100 and N=200:
+# desugar_nilable_object_nil_methods' counted work. Scanning all AST nodes per
+# round and scanning all local writes, ivar writes, and `new` calls per
+# candidate grew as 3.08x at 2x N; indexing candidates by name, local writes by
+# (scope, name), ivar writes by name, and `new` calls by class keeps it linear
+# (1.99x at 2x N). The limit sits between them.
+NILABLE_OBJECT_NIL_METHODS_LIMIT ?= 2.5
+# One breaking Enumerator#map call (splicing __enumw_map) beside a short
+# fixpoint chain and N unrelated calls (test/scale/enum_walk_calls.sh),
+# compiled to C at N=200 and N=800: desugar_enum_walk_calls' counted work.
+# Scanning every CallNode per fixpoint round grew as 2.58x at 4x unrelated
+# calls; indexing LR_ENUM_WALK names and stamp-caching candidates keeps it
+# constant (1.00x). The limit sits between them.
+ENUM_WALK_CALLS_LIMIT ?= 1.8
+# A program defining its own `print` beside a 0-arg `print` call, a short
+# fixpoint chain, and N unrelated calls (test/scale/print_last_line.sh),
+# compiled to C at N=200 and N=800: desugar_print_last_line's counted work.
+# Scanning the whole AST in program_may_define_print per round grew as 3.83x
+# at 4x unrelated calls; indexing definer calls and stamp-caching the answer
+# keeps it constant (1.00x). The limit sits between them.
+PRINT_LAST_LINE_LIMIT ?= 1.8
+# One slice_before(proc) call beside a short fixpoint chain and N unrelated
+# calls (test/scale/slice_callable_pattern.sh), compiled to C at N=200 and
+# N=800: desugar_slice_callable_pattern's counted work. Scanning every CallNode
+# per round grew as 3.77x at 4x unrelated calls; indexing slice_before and
+# slice_after via an_calls_named_first keeps it constant (1.00x). The limit
+# sits between them.
+SLICE_CALLABLE_PATTERN_LIMIT ?= 1.8
 # A chain of forty bangs over a String a method answers, compiled to C with
 # under a CPU-time limit, as the hash-literal fan-out is:
 # strbuf_bang_self_local asked each link once per path that reaches it,
@@ -3836,6 +3953,9 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	hb=$$(sw -c -o "$$tmp/h128.c" "$$tmp/h128.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/hls.c" test/scale/hash_literal_sources_fanout.rb ) >/dev/null 2>&1 || \
 	  { rm -rf "$$tmp"; echo "scale-test: FAIL (the hash-literal source walk revisited call sites along every path)"; exit 1; }; \
+	gen symbol_walk_mutations 3000 swm.rb; \
+	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/swm.c" "$$tmp/swm.rb" ) >/dev/null 2>&1 || \
+	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a Symbol walk read every container-changing call for each local it reached, see psb_mutations)"; exit 1; }; \
 	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/bch.c" test/share/bang_chain_held_receiver.rb ) >/dev/null 2>&1 || \
 	  { rm -rf "$$tmp"; echo "scale-test: FAIL (a bang chain over a held receiver was asked once per path to each link, see strbuf_bang_self_local)"; exit 1; }; \
 	( ulimit -t 20; $(SPINEL_WORK) -c -o "$$tmp/acl.c" test/string_append_chain_long.rb ) >/dev/null 2>&1 || \
@@ -4035,6 +4155,19 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	gen computed_definer_macros 200 cdm1.rb; gen computed_definer_macros 400 cdm2.rb; \
 	cdma=$$(sws an_desugar_register -c -o "$$tmp/cdm1.c" "$$tmp/cdm1.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	cdmb=$$(sws an_desugar_register -c -o "$$tmp/cdm2.c" "$$tmp/cdm2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen nilable_object_nil_methods 100 nonm1.rb; gen nilable_object_nil_methods 200 nonm2.rb; \
+	nonma=$$(sws desugar_nilable_object_nil_methods -c -o "$$tmp/nonm1.c" "$$tmp/nonm1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	nonmb=$$(sws desugar_nilable_object_nil_methods -c -o "$$tmp/nonm2.c" "$$tmp/nonm2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen enum_walk_calls 200 ewc1.rb; gen enum_walk_calls 800 ewc2.rb; \
+	ewca=$$(sws desugar_enum_walk_calls -c -o "$$tmp/ewc1.c" "$$tmp/ewc1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	ewcb=$$(sws desugar_enum_walk_calls -c -o "$$tmp/ewc2.c" "$$tmp/ewc2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	grep -q '__enumw_map' "$$tmp/ewc2.c" || { echo "scale-test: missing __enumw_map rewrite"; rm -rf "$$tmp"; exit 1; }; \
+	gen print_last_line 200 pll1.rb; gen print_last_line 800 pll2.rb; \
+	plla=$$(sws desugar_print_last_line -c -o "$$tmp/pll1.c" "$$tmp/pll1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	pllb=$$(sws desugar_print_last_line -c -o "$$tmp/pll2.c" "$$tmp/pll2.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	gen slice_callable_pattern 200 scp1.rb; gen slice_callable_pattern 800 scp2.rb; \
+	scpa=$$(sws desugar_slice_callable_pattern -c -o "$$tmp/scp1.c" "$$tmp/scp1.rb") || { rm -rf "$$tmp"; exit 1; }; \
+	scpb=$$(sws desugar_slice_callable_pattern -c -o "$$tmp/scp2.c" "$$tmp/scp2.rb") || { rm -rf "$$tmp"; exit 1; }; \
 	ffi=; if [ -n "$(filter 32,$(SPINEL_INT_BITS))" ]; then \
 	  echo "scale-test: the FFI legs skipped (a 32-bit target: the ffi package lays out pointers and long as 64-bit)"; \
 	else \
@@ -4065,7 +4198,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	   [ -z "$$sea" ] || [ -z "$$seb" ] || [ -z "$$spa" ] || [ -z "$$spb" ] || \
 	   [ -z "$$ica" ] || [ -z "$$icb" ] || [ -z "$$ipa" ] || [ -z "$$ipb" ] || \
 	   [ -z "$$bca" ] || [ -z "$$bcb" ] || [ -z "$$bpa" ] || [ -z "$$bpb" ] || [ -z "$$cya" ] || [ -z "$$cyb" ] || \
-	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ]; then \
+	   [ -z "$$bfa" ] || [ -z "$$bfb" ] || [ -z "$$baa" ] || [ -z "$$bab" ] || [ -z "$$bsa" ] || [ -z "$$bsb" ] || [ -z "$$bea" ] || [ -z "$$beb" ] || [ -z "$$wnha" ] || [ -z "$$wnhb" ] || [ -z "$$shla" ] || [ -z "$$shlb" ] || [ -z "$$rwa" ] || [ -z "$$rwb" ] || [ -z "$$clba" ] || [ -z "$$clbb" ] || [ -z "$$eaga" ] || [ -z "$$eagb" ] || [ -z "$$hcaa" ] || [ -z "$$hcab" ] || [ -z "$$nema" ] || [ -z "$$nemb" ] || [ -z "$$svca" ] || [ -z "$$svcb" ] || [ -z "$$mlaa" ] || [ -z "$$mlab" ] || [ -z "$$prda" ] || [ -z "$$prdb" ] || [ -z "$$neda" ] || [ -z "$$nedb" ] || [ -z "$$swda" ] || [ -z "$$swdb" ] || [ -z "$$cdma" ] || [ -z "$$cdmb" ] || [ -z "$$nonma" ] || [ -z "$$nonmb" ] || [ -z "$$ewca" ] || [ -z "$$ewcb" ] || [ -z "$$plla" ] || [ -z "$$pllb" ] || [ -z "$$scpa" ] || [ -z "$$scpb" ]; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
 	if [ -n "$$abs" ] && { [ -z "$$absa" ] || [ -z "$$absb" ]; }; then \
 	  echo "scale-test: FAIL (the counting compiler reported no work count)"; exit 1; fi; \
@@ -4216,7 +4349,7 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	  { echo "scale-test: FAIL (desugar_mutator_recv_rebind asked every method of a name again at each call of the name: see mrr_callee_assigns)"; exit 1; }; \
 	awk -v a="$$bea" -v b="$$beb" -v lim="$(BOXED_CLASS_ENUM_CALLS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: boxed Enumerable call split work at 2x the classes and call sites is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
-	  { echo "scale-test: FAIL (desugar_builtin_enum_calls asked whether a boxed receiver holds a Class value between its rewrites, each ask building the receiver walk's indexes again: see poly_recv_cmethod_answers)"; exit 1; }; \
+	  { echo "scale-test: FAIL (desugar_builtin_enum_calls asked whether a boxed receiver holds a Class value between its rewrites, each ask building the receiver walk's indexes again, or asked every class for an arm at each call: see poly_recv_cmethod_answers and enum_arm_classes)"; exit 1; }; \
 	awk -v a="$$wnha" -v b="$$wnhb" -v lim="$(WIDEN_NULLABLE_HASHES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: nullable Hash widening work at 2x the methods is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (widen_nullable_keyed_hash_literals rescanned the program per Hash site: see WnhSlots)"; exit 1; }; \
@@ -4244,6 +4377,18 @@ scale-test: $(SPINEL_WORK) $(filter packages/ffi/sp_ffi.o,$(BUNDLED_NATIVE_OBJS)
 	awk -v a="$$cdma" -v b="$$cdmb" -v lim="$(COMPUTED_DEFINER_MACROS_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: computed definer macro work at 2x the macros is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (the scope walk scanned the program again for each define_method of a computed name it made a NameError: see umk_edit_begin)"; exit 1; }; \
+	awk -v a="$$nonma" -v b="$$nonmb" -v lim="$(NILABLE_OBJECT_NIL_METHODS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: nilable-object nil-method work at 2x the classes is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_nilable_object_nil_methods rescanned all AST nodes or local/ivar/new writes per candidate)"; exit 1; }; \
+	awk -v a="$$ewca" -v b="$$ewcb" -v lim="$(ENUM_WALK_CALLS_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: enum-walk desugar work at 4x unrelated calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_enum_walk_calls rescanned all CallNodes per fixpoint round)"; exit 1; }; \
+	awk -v a="$$plla" -v b="$$pllb" -v lim="$(PRINT_LAST_LINE_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: print-last-line desugar work at 4x unrelated calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_print_last_line rescanned the AST in program_may_define_print per round)"; exit 1; }; \
+	awk -v a="$$scpa" -v b="$$scpb" -v lim="$(SLICE_CALLABLE_PATTERN_LIMIT)" 'BEGIN { if (a <= 0) exit 1; r = b / a; \
+	  printf "scale-test: slice-callable-pattern desugar work at 4x unrelated calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
+	  { echo "scale-test: FAIL (desugar_slice_callable_pattern scanned all CallNodes per fixpoint round)"; exit 1; }; \
 	awk -v a="$$cya" -v b="$$cyb" -v lim="$(CMETHOD_CYCLES_LIMIT)" 'BEGIN { if (a <= 0) a = 1; r = b / a; \
 	  printf "scale-test: receiving-class work at 2x a cycle of bare class-method calls is %.2fx (limit %.2f)\n", r, lim; exit (r > lim) }' || \
 	  { echo "scale-test: FAIL (a class method in a cycle of bare calls was worked out again on each path into it: see cm_self_cls_visit)"; exit 1; }; \
@@ -4433,7 +4578,15 @@ bisect-test: $(SPINEL) bin/spinel-bisect
 diff-test: $(SPINEL) bin/spinel-diff
 	@ok=1; \
 	if ! command -v ruby >/dev/null 2>&1; then echo "diff-test: skipped (needs ruby)"; exit 0; fi; \
-	TMPDIR=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-difftest.XXXXXX"); export TMPDIR; \
+	TMPDIR=$$(mktemp -d "$${TMPDIR:-/tmp}/spinel-difftest.XXXXXX") || exit 1; export TMPDIR; \
+	mkdir -p "$$TMPDIR/work dir/bin" && ln -s "work dir/bin" "$$TMPDIR/link" || exit 1; \
+	src="$$TMPDIR/work dir/it's here.rb"; \
+	printf 'puts ENV["SPINEL_DIFF_REF"] || RUBY_ENGINE\n' > "$$src" || exit 1; \
+	printf '#!/bin/sh\nexport SPINEL_DIFF_REF=custom-ruby\nexec ruby "$$@"\n' > "$$TMPDIR/work dir/ref ruby" || exit 1; \
+	chmod +x "$$TMPDIR/work dir/ref ruby" || exit 1; \
+	out=$$(cd "$$TMPDIR" && TMPDIR="$$TMPDIR/work dir" "$(abspath $(SPINEL))" diff "$$src" --ruby "link/../ref ruby"); rc=$$?; \
+	[ $$rc -eq 1 ] && echo "$$out" | grep -q '^-custom-ruby$$' && echo "$$out" | grep -q '^+spinel$$' || \
+	  { echo "diff-test: FAIL (paths with spaces and an apostrophe: rc=$$rc)"; echo "$$out"; ok=0; }; \
 	out=$$($(SPINEL) diff test/fixtures/diff/same.rb); rc=$$?; \
 	[ $$rc -eq 0 ] && echo "$$out" | grep -q '^spinel diff: same$$' || { echo "diff-test: FAIL (same.rb: rc=$$rc)"; echo "$$out"; ok=0; }; \
 	out=$$($(SPINEL) diff test/fixtures/diff/frozen_literal.rb); rc=$$?; \
@@ -4447,7 +4600,11 @@ diff-test: $(SPINEL) bin/spinel-diff
 	$(SPINEL) diff --emit-issue "$${TMPDIR:-/tmp}/spinel-diff-test.md" test/fixtures/diff/frozen_literal.rb >/dev/null; \
 	grep -q '^spinel diff: exception-diff$$' "$${TMPDIR:-/tmp}/spinel-diff-test.md" || { echo "diff-test: FAIL (--emit-issue wrote no report)"; ok=0; }; \
 	rm -f "$${TMPDIR:-/tmp}/spinel-diff-test.md"; \
-	ls "$${TMPDIR:-/tmp}"/spinel-diff-*.rb.* >/dev/null 2>&1 && { echo "diff-test: FAIL (scratch files left behind)"; ls "$${TMPDIR:-/tmp}"/spinel-diff-*; ok=0; }; \
+	ls "$$TMPDIR"/spinel-diff-* >/dev/null 2>&1 && { echo "diff-test: FAIL (scratch files left behind)"; ok=0; }; \
+	out=$$($(SPINEL) diff test/fixtures/diff/same.rb --keep-tmp) || ok=0; \
+	kept=$$(printf '%s\n' "$$out" | sed -n 's/^  scratch kept under //p'); \
+	$(SPINEL) diff test/fixtures/diff/same.rb >/dev/null && [ -n "$$kept" ] && [ -s "$$kept/same.rb.ref.out" ] || \
+	  { echo "diff-test: FAIL (second run lost the kept output)"; ok=0; }; \
 	$(SPINEL) diff /nonexistent.rb >/dev/null 2>&1; [ $$? -eq 4 ] || { echo "diff-test: FAIL (a missing file is the tool's own error, exit 4)"; ok=0; }; \
 	rm -rf "$$TMPDIR"; \
 	[ $$ok -eq 1 ] && echo "diff-test: pass" || exit 1
@@ -4473,15 +4630,11 @@ run-test: $(SPINEL)
 	done; \
 	rm -rf "$$D"; \
 	[ $$ok -eq 1 ] && echo "run-test: pass" || exit 1
-gate-bench:
-	+@$(MAKE) --no-print-directory bench
-gate-optcarrot:
-	+@$(MAKE) --no-print-directory optcarrot
-gate-rubyboy:
-	+@$(MAKE) --no-print-directory rubyboy
+gate-bench: bench
+gate-optcarrot: optcarrot
+gate-rubyboy: rubyboy
 .PHONY: gate-compile-time
-gate-compile-time:
-	+@$(MAKE) --no-print-directory compile-time-test
+gate-compile-time: compile-time-test
 gate-rubyspec:
 	+@$(MAKE) --no-print-directory rubyspec-gate RUBYSPEC_JOBS=$(or $(RUBYSPEC_JOBS),$(NPROC))
 # The method-table check (tools/method_table_check.sh): a family #10866 has
@@ -4517,7 +4670,7 @@ PREFIX   ?= /usr/local
 SPNLDIR   = $(PREFIX)/lib/spinel
 
 # Install the compiler, the spin project tool, and the runtime.
-install: all bin/spin
+install: all bin/spin noexc-runtimes
 	install -d $(SPNLDIR)/lib
 	install -m 755 $(SPINEL)            $(SPNLDIR)/spinel
 	install -m 755 bin/spin             $(SPNLDIR)/spin
@@ -4533,6 +4686,7 @@ install: all bin/spin
 	install -m 644 lib/sp_bigint_none.o $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_rt_mt.a $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_rt_nogc.a lib/libspinel_rt_mt_nogc.a $(SPNLDIR)/lib/
+	install -m 644 $(SP_RT_NOEXC_LIB) $(SP_RT_NOEXC_REPORT_LIB) $(SPNLDIR)/lib/
 	install -m 644 lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a $(SPNLDIR)/lib/
 	install -d $(SPNLDIR)/include/ruby $(SPNLDIR)/tools/cext $(SPNLDIR)/tools/spin
 	install -m 644 include/ruby.h $(SPNLDIR)/include/
@@ -4646,4 +4800,3 @@ cext-threads-test: $(SPINEL) lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
 	CC="$(CC)" "$$r" test/cext/threads-test.rb
 
 bin/spinel-cext-build: tools/cext-record.rb tools/cext-extconf.rb tools/spin/toml.rb tools/cext/recorder.c tools/cext/recorder.h include/ruby.h lib/libspinel_cext_rt.a lib/libspinel_cext_rt_mt.a
-bin/spin: bin/spinel-cext-build

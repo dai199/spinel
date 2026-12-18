@@ -611,6 +611,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_HASH_DROP] = emit_op_hash_drop,
   [BOPE_HASH_ASSOC] = emit_op_hash_assoc,
   [BOPE_HASH_COMPACT] = emit_op_hash_compact,
+  [BOPE_ARRAY_BSEARCH] = emit_op_array_bsearch,
   [BOPE_ARRAY_SHIFT_N] = emit_op_array_shift_n,
   [BOPE_ARRAY_CYCLE_N] = emit_op_array_cycle_n,
   [BOPE_ARRAY_LAST] = emit_op_array_last,
@@ -627,6 +628,7 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_ARRAY_MINMAX] = emit_op_array_minmax,
   [BOPE_ARRAY_SORT] = emit_op_array_sort,
   [BOPE_ARRAY_UNIQ] = emit_op_array_uniq,
+  [BOPE_ARRAY_FILL] = emit_op_array_fill,
   [BOPE_ARRAY_NMIN] = emit_op_array_nmin,
   [BOPE_ARRAY_SUM0] = emit_op_array_sum0,
   [BOPE_BOXED_ARRAY_COUNT] = emit_op_boxed_array_count,
@@ -634,13 +636,14 @@ static int (*const bop_emitters[BOPE__COUNT])(Compiler *, const BopCtx *, Buf *)
   [BOPE_BOXED_ARRAY_OR_RANGE] = emit_op_boxed_array_count,
   [BOPE_ARRAY_COMPACT_BANG] = emit_op_array_compact_bang,
   [BOPE_ARRAY_FLATTEN] = emit_op_array_flatten,
-  [BOPE_ARRAY_PUSH] = emit_op_array_push,
   [BOPE_ARRAY_INSERT_N] = emit_op_array_insert_n,
   [BOPE_ARRAY_TRANSPOSE] = emit_op_array_transpose,
   [BOPE_ARRAY_NIL_RECV] = emit_op_array_nil_recv,
   [BOPE_ARRAY_ASSOC] = emit_op_array_assoc,
   [BOPE_ARRAY_COMBINATION] = emit_op_array_combination,
   [BOPE_ARRAY_PRODUCT] = emit_op_array_product,
+  [BOPE_ARRAY_VALUES_AT] = emit_op_array_values_at,
+  [BOPE_ARRAY_FETCH_VALUES] = emit_op_array_fetch_values,
   [BOPE_ARRAY_FETCH_VALUES0] = emit_op_array_fetch_values0,
   [BOPE_ARRAY_PRED0] = emit_op_array_pred0,
   [BOPE_ARRAY_DIG_N] = emit_op_array_dig_n,
@@ -724,6 +727,8 @@ static int emit_selected_op(Compiler *c, const BopCtx *x, int observe, Buf *b) {
 static int emit_builtin_op_ex(Compiler *c, int id, int recv, TyKind rt, const char *name,
                               const char *rtext, int t0, int stage, int observe, Buf *b) {
   if (recv < 0 && rt != BOP_KERNEL) return 0;
+  /* (grapheme_clusters, renamed chars: emit_scalar_call walks clusters) */
+  if (rt == TY_STRING && name && sp_streq(name, "chars") && node_is_grapheme(c->nt, id)) return 0;
   int argc = 0;
   const BuiltinOp *op = cplan_builtin_op_row(c, id, rt, name, stage, &argc);
   BopCtx x = { id, recv, argc, rt, name, op, rtext, t0 };
@@ -737,7 +742,9 @@ int emit_kernel_fn(Compiler *c, int id, int recv, const char *name, int stage, B
   const BuiltinOp *op = bop_kernel_fn(name, argc, nt_ref(c->nt, id, "block") >= 0, stage);
   /* a receiverless call a method on the self's chain owns is that method's (cplan_kernel_fn's KF_NONE), but for
      the parser's END, Kernel's whatever the program defines: the one ownership check of Kernel's emitters */
-  if (recv < 0 && !nt_int(c->nt, id, "end_once", 0) && cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id))
+  if (recv < 0 && !nt_int(c->nt, id, "end_once", 0) &&
+      (cplan_kernel_owned(c, id, g_ie_class_id, g_emitting_class_id) ||
+       cplan_kernel_undef_at(c, id, g_ie_class_id, g_emitting_class_id)))
     return 0;
   /* a send whose target is Kernel's function (cplan_send_kernel_fn) is the bare call, after its receiver, which runs
      first where it runs something */
@@ -760,7 +767,7 @@ int emit_builtin_handle_call(Compiler *c, int id, Buf *b) {
   size_t at = b->len;
   Buf *pre = g_pre;
   size_t pre_at = pre ? pre->len : 0;
-  int mark = view_mark();
+  ViewMark mark = view_mark();
   int recv = nt_ref(c->nt, id, "receiver"), argc;
   call_args(c->nt, id, &argc);
   int explicit_kernel = op->recv == BOP_KERNEL && recv >= 0 && nt_kind(c->nt, recv) != NK_SelfNode;

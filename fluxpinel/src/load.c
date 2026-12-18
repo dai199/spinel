@@ -11,6 +11,8 @@
    any file. The pool only grows, so an id stays valid. */
 
 #include "fluxpinel.h"
+#include <dirent.h>
+#include <limits.h>
 #include <sys/stat.h>
 
 /* the bundled packages of spinel (set, json, ...), from the Makefile */
@@ -80,6 +82,26 @@ static int fx_embed_dir(const char *path) {
   (void)path;
 #endif
   return 0;
+}
+
+/* The rows of the table, for a listing (Dir.glob and Dir.children,
+   file.c): their count, and the path of one. The rows are in the order
+   of strcmp, so the rows below a directory are next to each other. */
+static int fx_embed_rows(void) {
+#ifdef FX_EMBED
+  return fx_embed_count;
+#else
+  return 0;
+#endif
+}
+
+static const char *fx_embed_row(int i) {
+#ifdef FX_EMBED
+  return fx_embed_files[i].path;
+#else
+  (void)i;
+  return "";
+#endif
 }
 
 /* The bytes of a file of the table, for a method of File that reads a
@@ -839,9 +861,100 @@ static char *fx_load_path_find(const char *name) {
   return NULL;
 }
 
+/* The version at the end of the name of a gem directory
+   ("terminal-table-4.0.0", "ffi-1.17.0-arm64-darwin-23"): what follows
+   the first "-" before a digit. A platform after it can have a number. */
+static const char *fx_gem_version(const char *base) {
+  for (const char *p = base; *p; p++)
+    if (*p == '-' && p[1] >= '0' && p[1] <= '9') return p + 1;
+  return "";
+}
+
+/* Compares the versions of two gem directories by their numbers. A part
+   that is no number (a prerelease) is below each number. */
+static int fx_gem_version_cmp(const char *a, const char *b) {
+  a = fx_gem_version(a);
+  b = fx_gem_version(b);
+  while (*a || *b) {
+    long x = -1, y = -1;
+    if (*a >= '0' && *a <= '9') x = strtol(a, NULL, 10);
+    if (*b >= '0' && *b <= '9') y = strtol(b, NULL, 10);
+    if (!*a) x = 0;
+    if (!*b) y = 0;
+    if (x != y) return x < y ? -1 : 1;
+    a += strcspn(a, ".-");
+    b += strcspn(b, ".-");
+    if (*a == '-' || *b == '-') break;
+    if (*a) a++;
+    if (*b) b++;
+  }
+  return 0;
+}
+
+/* The directories of the gems of RubyGems, as a list ("a:b"). GEM_HOME
+   and GEM_PATH name them. With neither, the ruby of PATH tells its own,
+   once: a program that runs under that ruby then finds the same gems
+   here. With no such ruby the list is empty. */
+static const char *fx_gem_roots(void) {
+  static char *roots;
+  if (roots) return roots;
+  const char *home = getenv("GEM_HOME"), *path = getenv("GEM_PATH");
+  if ((home && *home) || (path && *path)) {
+    size_t n = (home ? strlen(home) : 0) + (path ? strlen(path) : 0) + 2;
+    roots = malloc(n);
+    snprintf(roots, n, "%s:%s", home ? home : "", path ? path : "");
+    return roots;
+  }
+  char buf[4096];
+  size_t n = 0;
+  FILE *p = popen("ruby -e 'print Gem.path.join(\":\")' 2>/dev/null", "r");
+  if (p) {
+    n = fread(buf, 1, sizeof buf - 1, p);
+    if (pclose(p)) n = 0;
+  }
+  buf[n] = 0;
+  roots = strdup(buf);
+  return roots;
+}
+
+/* The lib directory of the gem of RubyGems that has the file of require
+   "name", as a String of the runtime; NULL for none. With the file in two
+   versions of a gem, the directory is that of the newer one. The versions
+   that a Gemfile asks for are not read. A binary of `xpin compile` reads
+   no file of the machine, and --disable=gems turns the gems off. */
+static const char *fx_gem_lib_find(const char *name) {
+#ifdef FX_PROGRAM_NAME
+  (void)name;
+  return NULL;
+#else
+  if (!fx_gems || name[0] == '/' || name[0] == '.') return NULL;
+  size_t nl = strlen(name);
+  int rb = nl > 3 && !strcmp(name + nl - 3, ".rb");
+  char best[PATH_MAX] = "", base[NAME_MAX + 1] = "", file[PATH_MAX];
+  for (const char *r = fx_gem_roots(); *r;) {
+    size_t n = strcspn(r, ":");
+    char gems[PATH_MAX];
+    DIR *d = n && (size_t)snprintf(gems, sizeof gems, "%.*s/gems", (int)n, r) < sizeof gems ? opendir(gems) : NULL;
+    for (struct dirent *e; d && (e = readdir(d));) {
+      struct stat st;
+      if (e->d_name[0] == '.') continue;
+      if ((size_t)snprintf(file, sizeof file, "%s/%s/lib/%s%s", gems, e->d_name, name, rb ? "" : ".rb") >= sizeof file)
+        continue;
+      if (stat(file, &st) || !S_ISREG(st.st_mode)) continue;
+      if (best[0] && fx_gem_version_cmp(e->d_name, base) <= 0) continue;
+      snprintf(best, sizeof best, "%s/%s/lib", gems, e->d_name);
+      snprintf(base, sizeof base, "%s", e->d_name);
+    }
+    if (d) closedir(d);
+    r += n + (r[n] ? 1 : 0);
+  }
+  return best[0] ? sp_str_dup(sp_sprintf("%s", best)) : NULL;
+#endif
+}
+
 /* Whether require "name" finds a library to load, as fx_require_lib looks
    for one, without loading it: a file of $LOAD_PATH, a lib of Fluxpinel, a
-   package of spinel or a feature of the runtime. */
+   package of spinel, a feature of the runtime or a gem of RubyGems. */
 static int fx_lib_exists(const char *name) {
   static const char *const builtin[] = { "io/console", "monitor", "time", "socket", "ostruct",
                                          "thread", "enumerator", "fiber", "ffi", "rational", "complex",
@@ -851,7 +964,7 @@ static int fx_lib_exists(const char *name) {
   size_t nl = strlen(name), first = strcspn(name, "/");
   if (first > nl) first = nl;
   if (fx_real_path(sp_sprintf("%s/%.*s/%s.rb", FX_PACKAGES_DIR, (int)first, name, name))) return 1;
-  return fx_lib_in(name, builtin);
+  return fx_lib_in(name, builtin) || fx_gem_lib_find(name) != NULL;
 }
 
 /* require "name" of a library: first a file in $LOAD_PATH, as ruby finds
@@ -861,6 +974,8 @@ static int fx_lib_exists(const char *name) {
    - A feature of the runtime (socket, ostruct, ...) and a core capability
      (thread, fiber, ...) load nothing, and the require answers false;
      fcntl makes the Fcntl module, and its first require answers true.
+   - A file of a gem of RubyGems runs, and the lib directory of the gem
+     joins $LOAD_PATH, as RubyGems activates a gem at a require.
    - Any other name is a LoadError. (spinel refuses it at compile time.)
    A require of set answers false, as Set is loaded before the program in
    CRuby. */
@@ -943,7 +1058,34 @@ static sp_RbVal fx_require_lib(const char *name) {
     }
     return sp_box_bool(0);
   }
+  const char *gem = fx_gem_lib_find(name);
+  if (gem) {
+    fx_strs_push(sp_get_load_path(), gem);
+    found = fx_load_path_find(name);
+    if (found) {
+      if (!fx_load_once(found, NULL)) return sp_box_bool(0);
+      return L.ctl == FX_CTL_NONE ? sp_box_bool(1) : sp_box_nil();
+    }
+  }
   sp_raise_load_error(name);
+}
+
+/* Whether the file that an autoload names has run: its source is loaded.
+   A path that is absolute or begins with ./ or ../ names the file; any
+   other name is found as require finds it, in $LOAD_PATH. */
+static int fx_autoload_provided(const char *path) {
+  char *real;
+  if (path[0] == '/' || !strncmp(path, "./", 2) || !strncmp(path, "../", 3)) {
+    size_t n = strlen(path);
+    real = fx_real_path(n > 3 && !strcmp(path + n - 3, ".rb") ? path : sp_sprintf("%s.rb", path));
+  }
+  else real = fx_load_path_find(path);
+  if (!real) return 0;
+  int found = 0;
+  for (int i = 0; i < L.nsources && !found; i++)
+    found = L.sources[i]->loaded && !strcmp(L.sources[i]->real, real);
+  free(real);
+  return found;
 }
 
 /* After the file of an autoload ran (fx_const_load). RbConfig of spinel's

@@ -619,9 +619,9 @@ no_gsub_enum:
           nt_ref(nt, id, "block") < 0) {
         int tr = ++g_tmp, ts = ++g_tmp, tp = ++g_tmp;
         Buf mb; memset(&mb, 0, sizeof mb);
-        buf_printf(&mb, "({ const char *_t%d = ", tr); emit_str_expr(c, recv, &mb);
-        buf_printf(&mb, "; SP_GC_ROOT_STR(_t%d); const char *_t%d = ", tr, ts); emit_str_expr(c, argv[0], &mb);
-        buf_printf(&mb, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", ts, tp); emit_int_expr(c, argv[1], &mb);
+        buf_puts(&mb, "({ "); emit_root_str_node(c, recv, 0, tr, " ", &mb);
+        emit_root_str_node(c, argv[0], 0, ts, " ", &mb);
+        buf_printf(&mb, "sp_int _t%d = ", tp); emit_int_expr(c, argv[1], &mb);
         buf_puts(&mb, "; ");
         if (!recv_never_nil(c, recv)) { nil_recv_check(name, tr, &mb); buf_puts(&mb, " "); }
         buf_printf(&mb, "%s(re_compile(_t%d, (int64_t)(_t%d ? sp_str_byte_len(_t%d) : 0), 0), _t%d, _t%d); })",
@@ -1003,8 +1003,7 @@ no_gsub_enum:
       if (nref >= 0) {
         int th = ++g_tmp, ta = ++g_tmp;
         buf_puts(b, "({ "); th = hold_operand(c, argv[0], TY_POLY, 1, th, 1, " ", b);
-        buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new();"
-                      " SP_GC_ROOT(_t%d); ", ta, ta);
+        emit_root_new(b, "sp_PolyArray", ta, " ");
         for (int k = 0; k < nref; k++) {
           char disp[132];  /* "{name}" / "<name>"; the name itself is < 128 */
           memcpy(disp, names[k], (size_t)name_len[k]); disp[name_len[k]] = 0;
@@ -1167,6 +1166,11 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       buf_puts(b, ")");
       return 1;
     }
+    /* (a boxed one may be a name or an index: the run time tells) */
+    if (lmat == TY_POLY) {
+      buf_puts(b, "sp_re_last_group_v("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
+      return 1;
+    }
     int tv = ++g_tmp;
     emit_indent(g_pre, g_indent);
     { Buf ib_; memset(&ib_, 0, sizeof ib_); emit_int_expr(c, argv[0], &ib_); buf_printf(g_pre, "sp_int _t%d = %s;\n", tv, ib_.p ? ib_.p : "0"); free(ib_.p); }
@@ -1263,7 +1267,7 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
       emit_indent(g_pre, g_indent);
       /* rooted: the next operand's to_s or escape allocates while the
          joined source is held */
-      if (i == 0) buf_printf(g_pre, "const char *_t%d = %s; SP_GC_ROOT_STR(_t%d);\n", ts, ab.p ? ab.p : "\"\"", ts);
+      if (i == 0) emit_root_cstr(g_pre, ts, ab.p ? ab.p : "\"\"", "\n");
       /* byte-wise: sp_sprintf's %s would end the branch at an embedded NUL */
       else buf_printf(g_pre, "_t%d = sp_re_alt_join(_t%d, %s);\n", ts, ts, ab.p ? ab.p : "\"\"");
       free(ab.p);
@@ -1291,6 +1295,10 @@ int emit_call_regexp_class_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     else if (repr_as_ty(c, argv[0]) == TY_REGEX) {
       buf_puts(b, "sp_re_src_linear_time(sp_re_source((void *)(");
       emit_expr(c, argv[0], b); buf_puts(b, ")))");
+    }
+    /* ...and so is one a boxed slot holds, a Regexp or a String source, any other raising */
+    else if (repr_of(c, argv[0]).kind == RK_BOXED || repr_of(c, argv[0]).untyped) {
+      buf_puts(b, "sp_poly_re_linear_time("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
     }
     else { buf_puts(b, "((void)("); emit_expr_for_effect(c, argv[0], b); buf_puts(b, "), TRUE)"); }
     return 1;
@@ -1389,6 +1397,11 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     int is_line = sbi == SBI_LINE;
     int is_byte = sbi == SBI_BYTE;
     int is_cp = sbi == SBI_CODEPOINT;
+    /* grapheme_clusters and each_grapheme_cluster walk clusters, in their
+       own name */
+    int graph = sbi == SBI_CHAR && node_is_grapheme(nt, id);
+    const char *nm_ech = graph ? nt_str(nt, id, "written_name") : name;
+    if (!nm_ech) nm_ech = name;
     Scope *cs_ech = p0 ? comp_scope_of(c, id) : NULL;
     LocalVar *clv_ech = (p0 && cs_ech) ? scope_local(cs_ech, p0n) : NULL;
     int p0_box_poly_ech = clv_ech && clv_ech->type == TY_POLY;
@@ -1413,9 +1426,9 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
     else {
       emit_str_form_handle(c, recv, &hb_ech);
       th_ech = ++g_tmp;
-      buf_printf(b, "({ sp_String *_t%d = %s; SP_GC_ROOT(_t%d); ", th_ech, hb_ech.p ? hb_ech.p : "NULL", th_ech);
-      if (!recv_never_nil(c, recv)) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", th_ech, name);
-      if (!is_byte && !is_cp) buf_printf(b, "const char *_t%d = sp_strbuf_read_own(_t%d); SP_GC_ROOT_STR(_t%d); ", ts, th_ech, ts);
+      buf_puts(b, "({ "); emit_root_ptr(b, "sp_String", th_ech, hb_ech.p, " ");
+      if (!recv_never_nil(c, recv)) buf_printf(b, "if (!_t%d) sp_nil_recv(\"%s\"); ", th_ech, nm_ech);
+      if (!is_byte && !is_cp) emit_root_cstrf(b, ts, " ", "sp_strbuf_read_own(_t%d)", th_ech);
     }
     free(hb_ech.p);
     /* Save outer variable before loop to restore it afterward */
@@ -1445,7 +1458,7 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       char bound[160], elem[160];
       if (is_cp) {
         tc = ++g_tmp;
-        buf_printf(b, "sp_IntArray *_t%d = sp_str_codepoints_walk(_t%d); SP_GC_ROOT(_t%d); ", tc, th_ech, tc);
+        emit_root_ptrf(b, "sp_IntArray", tc, " ", "sp_str_codepoints_walk(_t%d)", th_ech);
         snprintf(bound, sizeof bound, "(_t%d ? sp_IntArray_length(_t%d) : (sp_int)sp_str_byte_len(sp_String_cstr(_t%d)))", tc, tc, th_ech);
         snprintf(elem, sizeof elem, "(_t%d ? sp_IntArray_get(_t%d, _t%d) : (sp_int)(unsigned char)sp_String_cstr(_t%d)[_t%d])", tc, tc, ti, th_ech, ti);
       }
@@ -1470,12 +1483,14 @@ int emit_call_symbol_bool_string_arms(Compiler *c, int id, Buf *b, const NodeTab
       buf_printf(b, "for (size_t _t%d = 0; _t%d < _t%d; ) { ", ti, ti, tn);
       if (p0) {
         char step[96];
-        snprintf(step, sizeof step, "sp_str_char_step(_t%d, _t%d, &_t%d)", ts, tn, ti);
+        snprintf(step, sizeof step, "%s(_t%d, _t%d, &_t%d)",
+                 graph ? "sp_str_gcluster_step" : "sp_str_char_step", ts, tn, ti);
         if (p0_box_poly_ech) buf_printf(b, "lv_%s = sp_box_str_new(%s); ", p0, step);
         else if (p0_handle_ech) buf_printf(b, "lv_%s = sp_String_new_shared(%s); ", p0, step);
         else buf_printf(b, "lv_%s = %s; ", p0, step);
       }
-      else buf_printf(b, "_t%d += sp_str_char_width(_t%d, _t%d, _t%d); ", ti, ts, tn, ti);
+      else buf_printf(b, "_t%d += %s(_t%d, _t%d, _t%d); ", ti,
+                      graph ? "sp_str_gcluster_width" : "sp_str_char_width", ts, tn, ti);
     }
     emit_iter_loop_stmts(c, body, b, 0);
     if (p0 && tsv_ech > 0) buf_printf(b, " lv_%s = _t%d;", p0, tsv_ech);
@@ -1542,7 +1557,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   int argc;
   const int *argv = call_args(nt, x->id, &argc);
   int ts = ++g_tmp, tl = ++g_tmp, tp = ++g_tmp, tout = ++g_tmp, tb = ++g_tmp, tn = ++g_tmp, tbin = ++g_tmp;
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "const char *_t%d = sp_strface_bc_bytes(%s); SP_GC_ROOT_STR(_t%d);\n", ts, x->rtext, ts);
+  emit_indent(g_pre, g_indent); emit_root_cstrf(g_pre, ts, "\n", "sp_strface_bc_bytes(%s)", x->rtext);
   if (argc == 1 && nt_kind(nt, argv[0]) != NK_NilNode) {
     Buf ab; memset(&ab, 0, sizeof ab); emit_boxed(c, argv[0], &ab);
     emit_indent(g_pre, g_indent);
@@ -1553,7 +1568,7 @@ int emit_op_string_scrub_block(Compiler *c, const BopCtx *x, Buf *b) {
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "int _t%d = sp_str_is_binary(_t%d);\n", tbin, ts);
   emit_indent(g_pre, g_indent);
   buf_printf(g_pre, "sp_int _t%d = _t%d ? 0 : (sp_int)sp_str_byte_len(_t%d), _t%d = 0;\n", tl, tbin, ts, tp);
-  emit_indent(g_pre, g_indent); buf_printf(g_pre, "sp_String *_t%d = sp_String_new(\"\"); SP_GC_ROOT(_t%d);\n", tout, tout);
+  emit_indent(g_pre, g_indent); emit_root_ptr(g_pre, "sp_String", tout, "sp_String_new(\"\")", "\n");
   emit_indent(g_pre, g_indent); buf_printf(g_pre, "while (_t%d < _t%d) {\n", tp, tl);
   emit_indent(g_pre, g_indent + 1);
   buf_printf(g_pre, "sp_int _t%d, _t%d = sp_str_scrub_bad(_t%d, _t%d, _t%d, &_t%d);\n", tn, tb, ts, tl, tp, tn);
@@ -1639,16 +1654,11 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
       /* or a route over a handle (`(+s) << x`), which
          appends to the String it hands on */
       int hr0 = strbuf_recv_handle(c, id, sr, &sref0);
-      /* a route over a handle (a chain of calls answering their receiver
-         over one, `id(s).concat(x).insert(0, y) << z`) that
-         strbuf_recv_handle did not take is emitted whole */
-      Buf lb; memset(&lb, 0, sizeof lb);
-      if (!hr0 && emit_recv_route_handle(c, id, sr, &lb)) hr0 = 2;
       if (hr0) {
         int tb2 = ++g_tmp;
         buf_printf(b, "({ sp_String *_t%d = ", tb2);
-        buf_puts(b, lb.p ? lb.p : sref0.p);
-        free(lb.p); free(sref0.p);
+        buf_puts(b, sref0.p);
+        free(sref0.p);
         buf_puts(b, ";");
         /* (prepend builds its text with sp_str_concat, which allocates) */
         emit_route_recv_root(c, hr0, tb2, argc, is_append_concat(name) ? argv : NULL, TY_STRING, b);
@@ -1679,7 +1689,7 @@ int emit_string_handle_append(Compiler *c, int id, Buf *b, const char *name, int
               snprintf(rt, sizeof rt, "sp_String_cstr(_t%d)", tb2); snprintf(rf, sizeof rf, "_t%d", tb2);
               if (argc == 1) emit_str_append_arg_immediate(c, argv[j], rt, &ab);
               else emit_str_append_arg(c, argv[j], rt, &ab);
-              buf_puts(b, " "); emit_str_append_text(b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
+              buf_puts(b, " "); emit_str_append_text(c, argv[j], b, rf, ab.p ? ab.p : "sp_str_empty"); free(ab.p); }
             buf_puts(b, ";");
           }
         }
@@ -1782,7 +1792,8 @@ static int emit_string_slice_poly(Compiler *c, const BopCtx *x, int arg, int two
   buf_printf(b, " ({ sp_RbVal _t%d = ", ta); emit_boxed(c, arg, b);
   buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); const char *_t%d; ",
              ta, tr);
-  int bind, v;
+  int bind;
+  ViewMark v;
   /* the second argument runs before either form reads the first */
   int b2 = -1;
   if (two) {
@@ -2376,8 +2387,8 @@ static int emit_append_byteslice(Compiler *c, const BopCtx *x, Buf *b) {
         subtree_has_side_effect(c, sv[i])) return 0;
   }
   int chk, t = str_mut_open(c, x, &chk, b), ts = ++g_tmp, to = ++g_tmp, tl = ++g_tmp;
-  buf_printf(b, " const char *_t%d = ", ts); emit_str_expr(c, src, b);
-  buf_printf(b, "; SP_GC_ROOT_STR(_t%d); sp_int _t%d = ", ts, to); emit_expr(c, sv[0], b);
+  buf_puts(b, " "); emit_root_str_node(c, src, 0, ts, " ", b);
+  buf_printf(b, "sp_int _t%d = ", to); emit_expr(c, sv[0], b);
   buf_printf(b, "; sp_int _t%d = ", tl); emit_expr(c, sv[1], b);
   buf_printf(b, "; if (SP_UNLIKELY(!_t%d)) sp_nil_recv(\"byteslice\");", ts);
   str_mut_nil_check(x, t, chk, b);
@@ -2439,8 +2450,7 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
     /* slice!(str): its first occurrence removed; the answer is a new
        String with its bytes */
     int tk = ++g_tmp;
-    buf_printf(b, " const char *_t%d = ", tk); emit_str_expr(c, argv[0], b);
-    buf_printf(b, "; SP_GC_ROOT_STR(_t%d);", tk);
+    buf_puts(b, " "); emit_root_str_node(c, argv[0], 0, tk, "", b);
     /* the answer is copied before the cut, which can rewrite the bytes the
        key reads when the key is the receiver itself (`s.slice!(s)`) */
     buf_printf(b, " const char *_hit%d = NULL; SP_GC_ROOT_STR(_hit%d);"
@@ -2524,12 +2534,3 @@ int emit_op_string_slice(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
-/* See codegen_internal.h. */
-int str_in_place_row(Compiler *c, int id) {
-  const NodeTable *nt = c->nt;
-  const char *name = nt_str(nt, id, "name");
-  int argc;
-  const int *argv = call_args(nt, id, &argc);
-  return name && bop_find_stage(TY_STRING, name, argc, nt_ref(nt, id, "block") >= 0,
-                                nt_argv_has_splat(nt, argv, argc), NULL, NULL, 7) != NULL;
-}

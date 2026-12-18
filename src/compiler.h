@@ -71,6 +71,12 @@ typedef struct {
   int *touch_count, *lv_touch_count;
   int *touch_log;
   unsigned long global_moves, slot_global_moves;
+  unsigned long owner_moves;   /* every move of an owner's version, by any setter */
+  /* comp_global_ver as of its last move that was no transient one: the
+     moves infer_type makes for a probe that takes a call's block off and
+     puts it back (transient set) leave it */
+  unsigned long global_real_ver;
+  int transient;
   unsigned table_gen;
   unsigned vis_gen;          /* bumped when a visibility or an undef table changes */
   unsigned instantiated_gen; /* bumped whenever a class's instantiated flag may have moved */
@@ -88,26 +94,41 @@ static inline unsigned long comp_settled_ty_edits(void) { return comp_ty_edits -
 #define comp_lv_touch_count    (g_cver.lv_touch_count)
 #define comp_touch_log         (g_cver.touch_log)
 #define comp_global_moves      (g_cver.global_moves)
+#define comp_owner_moves       (g_cver.owner_moves)
 #define comp_slot_global_moves (g_cver.slot_global_moves)
 #define comp_table_gen         (g_cver.table_gen)
 #define comp_vis_gen           (g_cver.vis_gen)
 #define comp_instantiated_gen  (g_cver.instantiated_gen)
 static inline void comp_touch_note(int key) { if (comp_touch_log) comp_touch_log[comp_ty_edits & (COMP_TOUCH_LOG_CAP - 1)] = key; }
-static inline void comp_touch_global_r(int why) { (void)why; comp_global_moves++; comp_global_ver = ++comp_ty_edits; comp_touch_note(-1); }
+static inline void comp_touch_global_r(int why) {
+  (void)why; comp_global_moves++; comp_owner_moves++; comp_global_ver = ++comp_ty_edits; comp_touch_note(-1);
+  if (!g_cver.transient) g_cver.global_real_ver = comp_global_ver;
+}
 static inline void comp_touch_global(void) { comp_touch_global_r(0); }
 static inline void comp_touch_scope(int idx) {
-  if (idx >= 0 && idx < comp_scope_ver_cap) { comp_scope_ver[idx] = ++comp_ty_edits; comp_touch_note(idx); if (comp_touch_count) comp_touch_count[idx]++; }
+  if (idx >= 0 && idx < comp_scope_ver_cap) { comp_owner_moves++; comp_scope_ver[idx] = ++comp_ty_edits; comp_touch_note(idx); if (comp_touch_count) comp_touch_count[idx]++; }
   else comp_touch_global();
 }
 static inline void comp_touch_class(int idx) {
-  if (idx >= 0 && idx < comp_class_ver_cap) { comp_class_ver[idx] = ++comp_ty_edits; comp_touch_note(-(idx + 2)); }
+  if (idx >= 0 && idx < comp_class_ver_cap) { comp_owner_moves++; comp_class_ver[idx] = ++comp_ty_edits; comp_touch_note(-(idx + 2)); }
   else comp_touch_global();
 }
 extern int imemo_dep_on;   /* an inference that records what it reads is open */
+#define IMEMO_STEP_DEPS 512   /* the owners a step (imemo_step_open) lists, at most */
 #define IMEMO_DEPS_MAX 16   /* the owners one kept answer lists; more leave it program-wide */
 void imemo_dep_scope(int idx);
 void imemo_dep_class(int idx);
 void imemo_dep_global(void);
+/* A record of the owners a whole step reads (a pass's work on one scope),
+   opened and closed around it like an inference's own: the owners its
+   inferences and lookups note join it. close answers their count, -1 for
+   the program (more than fit, or a reader of every owner). */
+int imemo_step_open(int scope);
+int imemo_step_close(int rec, int *dep);
+/* no owner in dep[0..n) (n < 0: none at all) has moved past edit count at */
+int imemo_owners_stand(const int *dep, int n, unsigned long at);
+/* the node table's edits less those of the probes that put the tree back as it was */
+unsigned long an_nt_net_edits(const NodeTable *nt);
 #define IMEMO_DEP_SCOPE(i) do { if (imemo_dep_on) imemo_dep_scope(i); } while (0)
 #define IMEMO_DEP_CLASS(i) do { if (imemo_dep_on) imemo_dep_class(i); } while (0)
 #define IMEMO_DEP_GLOBAL() do { if (imemo_dep_on) imemo_dep_global(); } while (0)
@@ -116,6 +137,10 @@ void imemo_dep_struct(void);   /* the method tables' and classes' shape, as the 
 void imemo_dep_scopes(void);   /* the scopes' names and shapes, as the by-name scope memos stamp them */
 #define IMEMO_DEP_SCOPES() do { if (imemo_dep_on) imemo_dep_scopes(); } while (0)
 int imemo_group_key(const void *ent);
+/* A group of the scopes sc[0], sc[stride], ... (n of them): its version is
+   the latest of theirs and of the class structure's (IMEMO_KEY_STRUCT), so
+   one key stands for a list too long for an answer's owners. -1 for none. */
+int imemo_group_key_scopes(const int *sc, int n, int stride);
 void imemo_group_reset(void);
 void imemo_dep_group(int key);
 unsigned long comp_pc_group_ver(const void *ent);
@@ -1263,6 +1288,9 @@ typedef struct {
                           1 also marks a builtin Comparable superclass. */
   int cmp_prepended;    /* 1: direct prepend Comparable; 2: a prepended module
                           reaches it, behind that module's own methods. */
+  int cmp_extended;     /* Comparable is on its singleton chain: `extend
+                          Comparable` in a body, `include Comparable` in its
+                          `class << self`, `K.extend(Comparable)` */
   int enum_prepended;   /* its bodies `prepend Enumerable`: in front of the class itself */
   /* The attr_reader / attr_accessor names this class's own bodies declare,
      as against readers[], which also holds those a module it includes and a
@@ -1635,6 +1663,9 @@ typedef struct {
      each key its own copy. The run-time method table (codegen_dsend.c)
      holds rows for these names only. */
   ANameHash dt_names;
+  /* how many of those sends may take each name (by its dt_names index): the
+     cases their switches would hold */
+  int *dt_name_sites;
   /* the top-level scope of each file root (nt_root), by graph id: 0 for the
      entry (analyze_program.c) */
   int *file_scope;
@@ -2016,7 +2047,7 @@ typedef struct {
      answers for it, + 2 (1: none; 0: not asked yet) */
   int *lazy_hoist;
   int lazy_hoist_n;
-  int has_cm_builtin_alias;   /* a singleton alias captured a builtin's class method (alias_builtin 2) */
+  int has_cm_builtin_alias;   /* check singleton aliases of builtin methods and record constructors */
   /* the scope + 1 whose block a yield under emit_proc_yield hands its
      arguments to (a proc form, or a method with a `&blk` it calls), or 0 */
   int proc_arg_src;
@@ -2039,10 +2070,11 @@ typedef struct {
      first scope of its name (mih_first) */
   struct {
     int *head, *first, cap;
-    /* ...and its counts: the AST nodes of each scope (nodes) and the call
-       sites naming each first scope's method (calls), for the node table
-       nt held ntcount nodes of and nscopes scopes */
-    int *nodes, *calls, nscopes, ntcount;
+    /* ...and its counts: the AST nodes of each scope (nodes), the call
+       sites naming each first scope's method (calls), and the supers and
+       calls of another name the plan binds to each scope (bound), for the
+       node table nt held ntcount nodes of and nscopes scopes */
+    int *nodes, *calls, *bound, nscopes, ntcount;
     const NodeTable *nt;
   } mih;
   /* the classes a boxed receiver can be an instance of, per call, and the
@@ -2245,7 +2277,12 @@ typedef struct {
      hook guard reads the class's chain version cells (cplan_hook_live_cells);
      sg: a builtin's class side, whose presence readers read its chain's cells
      with vis (ver_cside_reads) */
-  struct VerGuard { char *name; int cls, cells, vis, chain, sg; } *ver_guards;
+  struct VerGuard {
+    char *name;
+    int cls, cells, vis, chain, sg;
+    struct VerHookCell { int cell, version, present; } *hook;
+    int nhook;
+  } *ver_guards;
   int nver_guards;
   /* the entries are made (ver_entries_build): the versions the calls get
      are kept, and a call that reaches a later prepend's copy binds its
@@ -2498,16 +2535,15 @@ int subtree_ivar_writes(Compiler *c, int id, int cls, int depth, IvarWriteFn add
 int comp_lvw_first(Compiler *c, const char *name);
 int comp_mixes_in(Compiler *c, int m, int k, int prepends);   /* is module k m, or does m include it (prepends: or prepend it), through m's own mixins? */
 int comp_class_singleton_has_module(Compiler *c, int ci, int mod);
+int comp_class_singleton_has_comparable(Compiler *c, int ci);
 int comp_class_extends_any(Compiler *c, int ci);
 int comp_lvw_next(const Compiler *c, int w);
 int comp_lvw_first_sc(Compiler *c, int scope_idx, const char *name);
 int comp_lvw_next_sc(const Compiler *c, int w);
 int comp_lvw_any_sc(Compiler *c, int scope_idx, const char *name);
-int comp_collect_array_lits(Compiler *c, int x, int *out, int cap, int mode, int *inline_lit);
 int comp_scall_first(Compiler *c, int scope_idx);
 int comp_scall_next(const Compiler *c, int u);
 int comp_bcall_first(Compiler *c, int scope_idx);
-int comp_bcall_next(const Compiler *c, int u);
 /* the ReturnNodes of a scope, in node order (one index per node-table
    version) */
 int comp_ret_first(Compiler *c, int scope_idx);
@@ -2759,6 +2795,12 @@ int const_path_misses_member(Compiler *c, int id);
    define it? What const_path_misses_member asks of each segment, for a
    scope reached another way (a constant that holds the module). */
 int class_lacks_const(Compiler *c, int k, const char *nm);
+/* the one include or prepend of program class k that may not run whose module holds constant nm, where k's
+   sure ancestry holds none; -1 for none or several (analyze_util.c) */
+int class_const_by_may_mixin(Compiler *c, int k, const char *nm);
+/* analyze_util.c: does class k or one above it reach the runtime's exception class nm (a module that includes
+   Errno reaches Errno::ENOENT), its qualified name in out (when not NULL) */
+int class_reaches_runtime_exc_named(Compiler *c, int k, const char *nm, char *out, size_t on);
 int const_path_reaches_leaf_const(Compiler *c, int id);   /* the constant the leaf-keyed table holds */
 int const_node_match_class(Compiler *c, int node);   /* the class a raise or rescue operand matches by (analyze_util.c) */
 const char *const_node_match_class_name(Compiler *c, int node);   /* ...by name: a builtin class an alias holds too */
@@ -2780,10 +2822,6 @@ int const_visibility_call_is_builtin(Compiler *c, int call, int k);   /* ... whe
 int comp_class_ref_from_core(const Compiler *c, int core);
 int comp_class_ref_core(const Compiler *c, int ref);
 const char *comp_class_ref_name(const Compiler *c, int ref);
-int comp_class_ref_parent(Compiler *c, int ref);
-int comp_class_ref_enclosing(const Compiler *c, int ref);
-int comp_class_ref_is_module(Compiler *c, int ref);
-int comp_class_ref_is_a(Compiler *c, int sub, int anc);
 void comp_node_set_class(Compiler *c, int id, int ref);
 static inline int comp_node_explicit_class(const Compiler *c, int id) {
   if (id < 0) return -1;
@@ -2809,6 +2847,7 @@ void comp_build_node_class_map(Compiler *c);
 int const_node_class_ref(Compiler *c, int id);
 int const_node_core_class(Compiler *c, int id);
 int const_recv_core_class(Compiler *c, int recv);
+int file_open_answer_block(Compiler *c, int call);
 const char *const_node_builtin_name(Compiler *c, int id);
 const char *const_recv_builtin_name(Compiler *c, int recv);
 int const_alias_reads_as_class(Compiler *c, int id);
@@ -2946,7 +2985,16 @@ int ostruct_keeps_method(const char *n);
    the analysis types it boxed and codegen serves it through the poly dispatch,
    which reads the member ahead of the other arms (analyze_infer_recv.c) */
 int ostruct_member_read(Compiler *c, int id, TyKind rt);
+/* OpenStruct#delete_field (1) or its block form's test (2) on a boxed
+   value an OpenStruct can reach (analyze_infer_recv.c) */
+int ostruct_boxed_delete_call(Compiler *c, int id);
+/* a member writer `o.k = v` on such a value (analyze_infer_recv.c) */
+int ostruct_boxed_member_write(Compiler *c, int id);
 int chain_is_lazy_valued(Compiler *c, int node);      /* CallNode chain evaluating to a Lazy */
+/* The first call directly on node, or -1. Follows the written stages of
+   a lazy chain, without looking through parentheses. */
+int an_lazy_next_call(const NodeTable *nt, int node);
+int an_lazy_past_window(const NodeTable *nt, int call); /* an unfused stage follows this window */
 int an_lazy_terminal_fuses(const NodeTable *nt, int id); /* a terminal the lazy emitters fuse a chain into */
 int an_lazy_each_fuses(Compiler *c, int id);          /* an `each { }` the lazy emitters fuse a staged chain into */
 int an_lazy_sn_guard_src(Compiler *c, int id);      /* the node a `&.` lazy terminal's guard tests, or -1 */
@@ -3010,6 +3058,7 @@ int        const_get_value_guard(Compiler *c, int recv, int rk, const char *cgn,
 int        const_path_value_const(Compiler *c, int k, const char *nm, const int *cands, int ncands); /* what `m::NM` reads for m = class K: K's chain, not Object's (-1: NameError) */
 const LocalVar *const_value_path_top(Compiler *c, const char *nm); /* the top-level NM `Object::NM` reads through a value, or NULL */
 int        const_path_value_class(Compiler *c, int k, const char *nm); /* the class nested as NM in K's chain, -1 for none */
+int        const_path_value_or_class(Compiler *c, int k, const char *nm, const int *cands, int ncands, int *cls); /* the first of either in K's chain */
 int        const_written_through_value(Compiler *c, const char *nm); /* `m::NM = v` / const_set with m a value: no chain can be read for NM */
 const char *time_strict_parser_call(Compiler *c, int id);
 /* Class index of a `class_eval`/`module_eval { defs }` reopen, else -1.
@@ -3293,6 +3342,11 @@ int cls_fact_bounded(Compiler *c, int k);
    known, k is bounded, and k is not in it? A call on recv then never
    reaches k's method, so the binding and the dispatch may leave it out. */
 int cls_fact_excludes(Compiler *c, int recv, int k);
+/* ...or, for a native class (a package's native_struct, whose instances the
+   pass follows from their native_new and their bindings' answers), the set
+   names its classes and holds no builtin the core table lacks: an object a
+   binding hands back as a C value is in such a set as one (cf_bv_set). */
+int cls_fact_excludes_instance(Compiler *c, int recv, int k);
 /* ...and as a Class object: may recv's value not be class k itself (a
    `new` on it then builds no k)? */
 int cls_fact_excludes_class_value(Compiler *c, int recv, int k);
@@ -3329,8 +3383,13 @@ int cls_fact_join(Compiler *c, int a, int b);
    what a block takes from one: the facts hold the classes beside the
    builtins'), is checked as cls_fact_join's walk checks a joined value;
    a use the join does not hold denies it. 1 when a join was denied (the
-   fixpoint then runs again, the slots it typed widening to a box). */
+   fixpoint then runs again, the slots it typed widening to a box). A write
+   whose value or container is still typed as a box there is held, as the
+   re-narrow may settle it. */
 int cls_fact_join_verify(Compiler *c);
+/* After the re-narrow: the writes cls_fact_join_verify held, asked on the
+   settled types. 1 when a join was denied (the fixpoint runs again). */
+int cls_fact_join_settle(Compiler *c);
 
 typedef struct { int cls; int mi; int rdcls; int native; } PolyCand;
 const PolyCand *comp_poly_candidates(Compiler *c, const char *name, int *n);
@@ -3485,6 +3544,8 @@ int comp_name_is_shadow_copy(Compiler *c, const char *name, int kind);
 const char *comp_super_name(Compiler *c, int parent, const Scope *s);
 const char *comp_scope_def_name(Compiler *c, const Scope *s);
 int comp_scope_pf_clone(Compiler *c, const Scope *s);   /* the proc-form clone s runs, or -1 */
+int scope_written(Compiler *c, const Scope *s);   /* the C writes s out: reached, or a live proc-form clone (codegen_util.c) */
+int scope_entry_unwritten(Compiler *c, const Scope *s);   /* s is a version entry the C does not write (codegen_util.c) */
 int comp_super_is_class_new(Compiler *c, int id);
 int comp_super_class_new_boxed(Compiler *c, int id);
 int comp_new_receiver(Compiler *c, int k);

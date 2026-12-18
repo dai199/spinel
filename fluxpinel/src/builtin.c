@@ -1226,6 +1226,13 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   if (argc >= 1 && argc <= 4 && fx_is_string(recv))
     for (int i = 0; i < argc; i++) objs |= fx_is_fx_object(argv[i]);
   if (!objs || !fx_str_takes_to_str(name)) return fx_builtin_call_2(recv, name, argc, argv, blk, out);
+  int chars = !strcmp(name, "index") || !strcmp(name, "rindex");
+  int bytes = !strcmp(name, "byteindex") || !strcmp(name, "byterindex");
+  /* (a search takes one or two arguments: a third is an ArgumentError
+     before to_str or to_int is called; the builtin path, given the
+     unconverted pattern, would answer NoMethodError) */
+  if ((chars || bytes) && argc > 2)
+    sp_raise_cls("ArgumentError", sp_sprintf("wrong number of arguments (given %d, expected 1..2)", argc));
   SP_GC_SAVE();   /* the roots of conv go at the return */
   SP_GC_ROOT_RBVAL(recv);
   sp_RbVal conv[4];
@@ -1235,8 +1242,6 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
   }
   /* (only the pattern of a search takes to_str; the offset converts by
      its to_int) */
-  int chars = !strcmp(name, "index") || !strcmp(name, "rindex");
-  int bytes = !strcmp(name, "byteindex") || !strcmp(name, "byterindex");
   for (int i = 0; i < argc; i++) {
     if (!fx_is_fx_object(conv[i])) continue;
     if (chars && i > 0) {
@@ -1244,7 +1249,12 @@ static int fx_builtin_call_1(sp_RbVal recv, const char *name, int argc, sp_RbVal
          can change the String: CRuby's String#index and #rindex) */
       sp_int slen = sp_str_length(sp_poly_arg_str_chk(recv));
       sp_int pos = fx_index_end(conv[i]).v.i;
-      if (pos < 0 && (pos += slen) < 0) { *out = sp_box_nil(); return 1; }
+      if (pos < 0 && (pos += slen) < 0) {
+        /* (a Regexp search before the start clears $~) */
+        if (conv[0].tag == SP_TAG_OBJ && conv[0].cls_id == SP_BUILTIN_REGEX) sp_re_clear_last_match();
+        *out = sp_box_nil();
+        return 1;
+      }
       conv[i] = sp_box_int(pos);
       continue;
     }
@@ -1381,6 +1391,15 @@ static int fx_builtin_call_2(sp_RbVal recv, const char *name, int argc, sp_RbVal
        goes on as for a call with no block (a top-level def, else
        NoMethodError) */
     if (!fx_rs_known(recv, name)) return 0;
+    /* a method of Object (a top-level def) on a class of the program that
+       no builtin of Class has: fx_send_v finds it after this call, unless
+       Class or the receiver has undefined the name */
+    if (recv.tag == SP_TAG_CLASS && fx_class_value(recv)->cls_id >= FX_CLS_BASE && !fx_rs_responds(recv, name) &&
+        fx_table_get(&L.object->methods, fx_name_sym(name))) {
+      if (fx_undef_hides(recv, fx_name_sym(name)) || fx_undef_in(fx_class_of(recv), fx_name_sym(name), 0))
+        fx_no_method(recv, name, FX_MISS_METHOD);
+      return 0;
+    }
     /* a private method of Kernel that the receiver has no public method
        for: the caller knows whether the call can reach it (fx_send_v) */
     if (fx_kernel_private(name) && fx_rs_lacks(recv, name)) return 0;

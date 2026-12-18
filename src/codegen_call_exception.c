@@ -70,18 +70,14 @@ static int emit_exc_bound_send(Compiler *c, int id, int recv, Buf *b) {
   Buf call = {0}, pre = {0};
   Buf *saved = g_pre;
   g_pre = &pre;
-  int mark = view_bind_temp(recv, tv);
-  int rv = view_push(c, recv, TY_POLY);
-  int result = view_push(c, id, TY_POLY);
+  ViewMark mark = view_bind_typed_temp(c, recv, tv, TY_POLY);
+  view_push(c, id, TY_POLY);
   int ok = emit_poly_method_dispatch(c, id, &call);
-  view_pop(c, result);
-  view_pop(c, rv);
-  view_unbind(mark);
+  view_unwind(mark);
   g_pre = saved;
   if (ok) {
-    buf_printf(b, "({ sp_RbVal _t%d = ", tv);
-    emit_boxed(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); %s", tv, pre.p ? pre.p : "");
+    buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+    buf_puts(b, pre.p ? pre.p : "");
     emit_exc_answer(c, id, call.p, b);
     buf_puts(b, "; })");
   }
@@ -178,7 +174,7 @@ static int emit_exc_detailed_options(Compiler *c, int id, int recv, int argc, co
   int tr = ++g_tmp;
   Buf rb = {0}; emit_boxed(c, recv, &rb);
   emit_indent(g_pre, g_indent);
-  buf_printf(g_pre, "sp_RbVal _t%d = %s; SP_GC_ROOT_RBVAL(_t%d);\n", tr, rb.p, tr);
+  emit_root_rbval(g_pre, tr, rb.p, "\n");
   free(rb.p);
   int kh = emit_struct_kw_hash(c, argv[0]);
   int te = ++g_tmp, th = ++g_tmp;
@@ -301,8 +297,7 @@ static void emit_exc_render_text(Compiler *c, int id, int recv, int is_sub, int 
     t = ++g_tmp;
     Buf rbm = expr_buf(c, recv);
     emit_indent(g_pre, g_indent);
-    buf_printf(g_pre, "sp_Exception *_t%d = (sp_Exception *)(%s); SP_GC_ROOT(_t%d);\n",
-               t, rbm.p ? rbm.p : "", t);
+    emit_root_ptrf(g_pre, "sp_Exception", t, "\n", "(sp_Exception *)(%s)", rbm.p ? rbm.p : "");
     free(rbm.p);
   } else {
     t = hoist_exc_recv(c, recv);
@@ -502,9 +497,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
       buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", t);
       int sm = argc == 1 && repr_as_ty(c, argv[0]) == TY_STRING;
       if (argc == 1 && !sm) {
-        buf_printf(b, "sp_RbVal _t%d = ", ta);
-        emit_boxed(c, argv[0], b);
-        buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", ta);
+        emit_root_boxed_node(c, argv[0], ta, " ", b);
       }
       buf_printf(b, "if (!(_t%d.tag == SP_TAG_OBJ && _t%d.v.p && (_t%d.cls_id == SP_BUILTIN_EXCEPTION"
                     " || sp_is_exc_subclass_cls(_t%d.cls_id)))) sp_raise_poly_nomethod(\"exception\", _t%d); ",
@@ -603,8 +596,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     buf_printf(b, "({ sp_RbVal _t%d = sp_box_nullable_obj((void *)(", tv);
     emit_expr(c, recv, b);
     buf_printf(b, "), SP_BUILTIN_EXCEPTION); SP_GC_ROOT_RBVAL(_t%d); ", tv);
-    int slot = view_bind_temp(recv, tv);
-    int vw = view_push(c, recv, TY_POLY);
+    ViewMark vm = view_bind_typed_temp(c, recv, tv, TY_POLY);
     int sv_skip = exc_um_skip; exc_um_skip = id;
     /* `e.cause&.m`: the nil test is taken here, and the re-entry is past
        it, as the safe-navigation guard's own second pass is; that guard
@@ -626,8 +618,7 @@ int emit_call_exception_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, c
     if (sn) nt_set_safe_nav((NodeTable *)c->nt, id, 1);
     g_sn_skip = sv_sn;
     exc_um_skip = sv_skip;
-    view_pop(c, vw);
-    view_unbind(slot);
+    view_unwind(vm);
     buf_puts(b, "; })");
     return 1;
   }
@@ -1495,7 +1486,7 @@ int exc_msg_hold(Compiler *c, int arg, Buf *b, Buf *mh, int *mark) {
   buf_printf(b, "({ sp_String *_t%d = ", t);
   emit_str_form_handle(c, arg, b);
   buf_printf(b, "; SP_GC_ROOT(_t%d); ", t);
-  *mark = view_bind(arg, "sp_strbuf_read(_t%d)", t);
+  *mark = view_substitute_str_read(arg, t);
   buf_printf(mh, "_t%d", t);
   return 1;
 }
@@ -1533,7 +1524,7 @@ static int nomethod_var_args(const NodeTable *nt, int arr, const int **el, int *
    does not raise holds no root, array or exception temp for it. The
    operands are the dispatcher's own variables and self, and its message;
    they are C arguments, so none may allocate (a Range, which a box copies;
-   a String the share plan boxes as a new handle) or the callee would find
+   a String whose byte view needs a new handle) or the callee would find
    an earlier one collected; any other raise, and a dispatcher with such an
    operand, builds the error where it stands (emit_exc_new_kw). The
    constant is the builtin's whether or not the program reopens it: the

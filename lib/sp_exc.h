@@ -273,6 +273,8 @@ const char *sp_errno_class_name(int e);   /* "Errno::ENOENT" for ENOENT; the par
 const char *sp_errno_const_name(int i);   /* "E2BIG" ...; NULL past the last (Errno.constants) */
 sp_RbVal sp_exc_errno_acc(sp_Exception *e);   /* SystemCallError#errno */
 sp_RbVal sp_exc_error_code_acc(sp_Exception *e);   /* Socket::ResolutionError#error_code */
+/* The name is a static method name from the generated program. */
+SP_NORETURN void sp_raise_undef_absent(sp_RbVal recv, const char *name, const char *kind, const char *owner);
 SP_NORETURN void sp_raise_resolution_error(int code, const char *msg);
 sp_RbVal sp_exc_parse_line_acc(sp_Exception *e);     /* JSON::ParserError#line */
 sp_RbVal sp_exc_parse_column_acc(sp_Exception *e);   /* JSON::ParserError#column */
@@ -316,10 +318,8 @@ sp_bool sp_exc_success_acc(sp_Exception *e);
 sp_int sp_exc_signo_acc(sp_Exception *e);
 const char *sp_exc_signm_acc(sp_Exception *e);
 
-/* ---- Signal/Interrupt exception constructors: relocated from
-   spinel_rt.h (0 optcarrot uses). sp_signal_resolve/sp_signal_signame
-   are already non-static (resolved at the final link). ---- */
-int sp_signal_resolve(sp_RbVal sig);
+/* Signal name lookup (sp_poly_cold.c) and exception constructors (sp_cold.c). */
+SP_COLD int sp_signal_resolve(sp_RbVal sig);
 const char *sp_signal_signame(sp_int no);
 sp_Exception *sp_signal_exc_new_m(sp_RbVal sig, const char *msg);
 sp_Exception *sp_signal_exc_new(sp_RbVal sig);

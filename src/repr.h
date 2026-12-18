@@ -43,7 +43,7 @@ typedef struct Repr {
   unsigned char kind;     /* ReprKind */
   unsigned may_nil:1;     /* the value can be nil in this representation:
                              an Integer or Float that holds its nil (an
-                             oint, a nil byte); a user object or a
+                             oint, a nil byte); a user object, Symbol,
                              String, Array, Hash or IO the nil fact
                              (analyze_nil.c, #7444) says may be; any other
                              pointer whose NULL is its nil */
@@ -96,7 +96,11 @@ static inline int repr_is_strbuf(Repr r) {
 static inline int repr_storage_is_handle(TyKind t) { return t == TY_STRING; }
 /* Does a call's settled return route hand back a shared String handle? */
 int repr_native_call_handle(Compiler *c, int node);
+int repr_direct_box_handle(Compiler *c, int v);
 int repr_call_returns_handle(Compiler *c, int v);
+/* Can recv (inner after stripping single parentheses) supply a computed
+   String receiver? nil_tested is the caller's existing guard. */
+int repr_string_receiver_expr(Compiler *c, int recv, int inner, int nil_tested, int *nonnil);
 int repr_string_iterator_handle(Compiler *c, int node);
 /* The handle entry of a zero-argument native String reader. */
 const char *repr_native_string_symbol(const NativeMethod *m);
@@ -107,24 +111,24 @@ const NativeMethod *repr_super_native_keeps(Compiler *c, int n); /* super into a
 const NativeMethod *repr_native_arm_handle(Compiler *c, int v, int k);
 /* A builtin receiver conversion's String operand, or -1. */
 int repr_string_conversion_operand(Compiler *c, int v);
-/* An ENV store's value operand whose identity the result can keep, or -1. */
-int repr_env_store_operand(Compiler *c, int v);
 /* A boxed to_s that keeps its String receiver beside fresh user returns. */
 int repr_boxed_to_s_operand(Compiler *c, int v);
 /* A boxed call whose reader arms all hold shared String handles. */
 int repr_boxed_reader_handle(Compiler *c, int v);
+/* A reflected ivar whose box can supply a String mutator's receiver. */
+int repr_boxed_ivar_mutation(Compiler *c, int n);
 /* The representation of node `node`'s value. */
 Repr repr_of(const Compiler *c, int node);
 /* repr_of(c, node).as_ty alone: the type the value is stored as, without
    the rest of the Repr (the nil-scalar form, whose query on a poly receiver
    walks every class it may hold) */
 TyKind repr_as_ty(const Compiler *c, int node);
-/* Pure static representation of `node`, ignoring dynamic codegen overlay
-   globals (instance_eval, class body, safe-nav/IO/poly-dispatch skips). */
-Repr repr_of_static(const Compiler *c, int node);
 /* Whether an Integer or Float Array expression can hold a nil element at run
    time through any alias of it (NIE_MARKED or NIE_REACH). */
 int repr_elem_nil_reach(const Compiler *c, int node);
+/* Can the Array in an ivar slot contain nil, including through an alias?
+   Covers both numeric and pointer elements. */
+int repr_ivar_elem_nil_reach(const Compiler *c, int cid, int iv);
 /* Is the node an Integer Range held by value (an sp_Range)? */
 int repr_range_value(const Compiler *c, int v);
 int repr_self_handle(const Compiler *c, int scope);
@@ -146,6 +150,23 @@ int repr_cell_capturable(const Compiler *c, const LocalVar *lv);
 /* An Array operand's stored representation. A subclass keeps its node's
    Array projection rather than its object's local-slot representation. */
 Repr repr_array_operand(Compiler *c, int node);
+
+/* One physical append after dispatch. The operation may grow the Array
+   and raise on a frozen receiver. Keep receiver and payload alive through
+   the store. A Ruby send returns that same receiver. */
+typedef enum {
+  AP_BOX,        /* heterogeneous Array: store an sp_RbVal */
+  AP_HOLD,       /* scalar or String handle */
+  AP_OPTIONAL,   /* numeric payload with a nil bit */
+  AP_CHECK,      /* check a box against the element kind, preserving nil */
+  AP_UNRESOLVED  /* legacy raise/void token */
+} ArrayPushInput;
+typedef struct {
+  TyKind array;
+  TyKind element;
+  ArrayPushInput input;
+} ArrayPushPlan;
+ArrayPushPlan repr_array_push(TyKind array, Repr value);
 /* Native storage without a specific holder, e.g. a synthesized field. */
 static inline Repr repr_storage(const Compiler *c, TyKind type) {
   return repr_rendered(c, type, repr_storage_is_handle(type));
@@ -200,15 +221,31 @@ typedef enum {
   SA_SELF_PTR        /* `sp_<cn> *self` (ordinary user class pointer) */
 } ScopeSelfKind;
 
+/* Pure AST/scope parameter-shape summary (safe to query during analysis
+   as well as codegen; never touches codegen-only memos). */
+typedef struct {
+  int nreq;                  /* required leading positional parameters */
+  int nopt;                  /* optional (defaulted) positional parameters */
+  int npost;                 /* required trailing (post-rest) positional parameters */
+  int nkw;                   /* declared keyword parameters */
+  unsigned has_rest:1;       /* signature declares `*rest` (or anonymous `*`) */
+  unsigned has_kwrest:1;     /* signature declares `**kwrest` (or `**nil` / `...`) */
+  unsigned plain_positional:1; /* plain required positional params only */
+} ScopeParams;
+
 typedef struct {
   ScopeSelfKind self_kind;
   const char *self_deref;    /* "." for SA_SELF_VOBJ, "->" for other instance methods, NULL when !takes_self */
   Repr ret;                  /* Ruby result and settled C return representation */
+  ScopeParams params;        /* settled parameter-shape summary */
   unsigned takes_self:1;     /* instance method taking `self` parameter */
   unsigned takes_self_cls:1; /* class method taking `sp_Class _sp_cls` */
   unsigned has_blk_param:1;  /* escaping `&blk` passed as `sp_Proc *const` */
   unsigned ret_void:1;       /* C function returns `void` */
 } ScopeAbi;
+
+/* Pure parameter-shape summary for method scope `si` (analysis- and codegen-safe). */
+ScopeParams repr_scope_params(const Compiler *c, int si);
 
 /* Classify the C representation of `self` for instance method `mi` (or -1)
    when invoked on receiver class `cls_id`. */
@@ -250,6 +287,8 @@ TyKind comp_recv_type(Compiler *c, int recv);
 /* Is v a String-element read/removal on a String Array or String-valued Hash
    that answers the container's handle directly? */
 int one_str_elem_call(Compiler *c, int v, TyKind rt);
+/* Can this element handle be read like a variable slot? */
+int repr_string_element_slot(Compiler *c, int v);
 
 /* R1 (--repr-check): the form a boxer gave a value, recorded at each of
    emit_boxed's and emit_boxed_text's returns, and the form repr_of predicts
@@ -350,20 +389,15 @@ int repr_coerce_text_form(Compiler *c, int node, TyKind from, TyKind slot, int h
 int repr_text_conversion(Compiler *c, int node, Repr source, Repr dest, int how);
 const char *repr_coerce_form_name(int form);
 
-/* Does local lv of scope s hold a String the rule shares (a slot whose type
-   can hold one)? */
-int repr_local_shares(const Compiler *c, const Scope *s, const LocalVar *lv);
-/* repr_of(c, node).share alone, without the rest of repr_of: whether a
-   read or write node of a global, a constant or a class variable names a
-   slot that holds the handle the rule assigned. The analysis's loops and
-   an emitter that needs only this bit ask it. */
+/* Can this local hold a String, directly or through a container, box or
+   native binding? Check repr_of_slot(...).handle for the slot ABI. */
+int repr_local_may_hold_string(const Compiler *c, const LocalVar *lv);
+/* Does this global, constant or class variable access use a String handle?
+   For a constant on a class value every possible holder must agree. */
 int repr_static_share(const Compiler *c, int node);
-/* Does write node `node` -- a local's, an ivar's, a global's or a class
-   variable's `=`, `||=` or `&&=`, or an attribute's through its field
-   (attr_assign_slot, attr_orw_slot) -- store into a slot that holds the
-   handle the rule assigned (that slot's Repr's `share`)? In value position
-   its value is then the handle, as the slot's read is (repr_of:
-   RS_HANDLE). */
+/* Does this assignment store into a String handle slot? This includes
+   attributes backed by fields. In value position the assignment then
+   supplies the handle just like a read of that slot (RS_HANDLE). */
 int repr_write_share(const Compiler *c, int node);
 /* a read such a slot can be: a global's, a constant's (bare or `A::B`), a
    class variable's */
@@ -380,5 +414,7 @@ int repr_frozen_literal(Compiler *c, int n);
 int repr_frozen_literal_ascii(Compiler *c, int n);
 /* ...with nothing run besides it: no statements before it in parentheses */
 int repr_frozen_literal_alone(Compiler *c, int n);
+/* A literal that can supply static bytes without executing a call. */
+int repr_static_string_literal(Compiler *c, int n);
 
 #endif

@@ -32,10 +32,11 @@ typedef enum {
 } HolderKind;
 
 typedef struct {
-  unsigned char kind;      /* HolderKind */
-  unsigned char cls_slot;  /* HK_IVAR: the class-level C global
-                              (civ_<Class>_<name>), not the object's field */
-  int node;                /* the read, write or target node naming it */
+  unsigned char kind;          /* HolderKind */
+  unsigned char cls_slot;      /* HK_IVAR: the class-level C global
+                                  (civ_<Class>_<name>), not the object's field */
+  unsigned char runtime_owned; /* HK_GVAR: runtime-owned global ($_, $~, $0, $-w, $stdout, ...) */
+  int node;                    /* the read, write or target node naming it */
   const char *name;        /* its Ruby name, as the node spells it */
   int cid, idx;            /* HK_IVAR / HK_CVAR: the class and its slot
                               index, -1 when the class has no entry */
@@ -123,6 +124,16 @@ void holder_ivar(const Compiler *c, int node, int cid, int cls_slot, HolderRef *
    leaves out->r zeroed for callers that only need the slot index. */
 int holder_ivar_named(const Compiler *c, int cid, const char *name, int side, HolderRef *out);
 int holder_ivar_slot(const Compiler *c, int cid, const char *name, int side, HolderRef *out);
+
+/* Reflection on a class value. Only a declared class ivar fills out
+   (optional) and carries an assignment flag. An independent singleton
+   accessor stores a boxed value. */
+typedef enum { CIV_NONE, CIV_ACCESSOR, CIV_DECLARED } ClassIvarSlot;
+ClassIvarSlot holder_class_ivar(Compiler *c, int cid, const char *name, HolderRef *out);
+/* Builtin class values use Class's reopening first, then Module's. */
+int holder_builtin_class_ivar(Compiler *c, const char *name, HolderRef *out);
+/* Module reopening sharing the same class-level storage, or -1. */
+int holder_shared_module_ivar(Compiler *c, int cid, const char *name);
 /* The ivar holder for bare attribute name `base` (without leading `@`) in
    class cid, on either side. out->name is set to the interned `@base` on hit. */
 int holder_ivar_attr(const Compiler *c, int cid, const char *base, HolderRef *out);
@@ -141,9 +152,10 @@ int holder_cvar(const Compiler *c, int cid, const char *name, HolderRef *out);
 int holder_const(const Compiler *c, int node, const char *key, HolderRef *out);
 int holder_const_slot(const Compiler *c, int node, const char *key, HolderRef *out);
 
-/* The representation of h's slot: repr_of_slot for a local, a global or a
-   constant, repr_of_ivar / repr_of_cvar for an ivar or a class variable
-   (an empty Repr, TY_UNKNOWN, when its class has no entry). */
+/* The representation of h's slot: repr_of_slot for a local or a constant,
+   repr_of_slot with gvar_is_oint -> RK_OPT for a global, repr_of_ivar /
+   repr_of_cvar for an ivar or a class variable (an empty Repr, TY_UNKNOWN,
+   when its class has no entry). */
 Repr repr_of_holder(const Compiler *c, const HolderRef *h);
 
 /* (holder_slot_buf, h's C slot as an lvalue appended to a Buf, and

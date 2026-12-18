@@ -3,17 +3,25 @@
 # one call, each with why. `FILE FUNCTION [LOOKUP | =NAME] reason`: with
 # LOOKUP only that lookup of the function is by name, with =NAME only the
 # lookups whose name argument is NAME.
+files: src/analyze_desugar_masgn.c
 files: src/analyze.c src/analyze_capture.c src/analyze_cls.c src/analyze_desugar.c src/analyze_desugar_sce.c src/analyze_ie.c src/analyze_infer.c
+files: src/analyze_strict.c
 files: src/analyze_infer_recv.c src/analyze_nil.c src/analyze_pass.c
+files: src/analyze_narrow.c
 files: src/analyze_scope.c src/analyze_util.c src/call_plan.c src/compiler.c src/repr.c
+files: src/analyze_narrow_int.c
 files: src/codegen.c src/codegen_call.c src/codegen_call_array.c src/codegen_call_ctor.c
+files: src/analyze_desugar_respond_to.c
 files: src/codegen_call_class.c src/codegen_call_concurrency.c
+files: src/codegen_call_ffi.c
 files: src/codegen_call_exception.c src/codegen_call_hash.c src/codegen_call_io.c
-files: src/codegen_call_kernel.c src/codegen_call_method.c src/codegen_call_module.c src/codegen_call_nil.c
+files: src/codegen_call_kernel.c src/codegen_call_lazy.c src/codegen_call_method.c src/codegen_call_module.c src/codegen_call_nil.c
 files: src/codegen_call_numeric.c src/codegen_call_object.c
-files: src/codegen_call_operator.c src/codegen_call_poly.c src/codegen_call_recv.c
+files: src/codegen_call_operator.c src/codegen_call_poly.c src/codegen_call_recv.c src/codegen_call_refl.c
 files: src/codegen_call_string.c src/codegen_expr.c src/codegen_fold.c
+files: src/analyze_array_or_nil.c
 files: src/codegen_iter.c src/codegen_ops.c src/codegen_poly_plan.c
+files: src/analyze_unset.c
 files: src/codegen_stmt.c src/codegen_str.c src/codegen_util.c src/codegen_view.c
 
 # which classes answer a name, over every class: a poly receiver's arms
@@ -56,7 +64,7 @@ src/compiler.c subclass_answers which subclasses answer the name (comp_subclass_
 src/compiler.c pc_build which classes answer the name
 
 # is a name defined (or listable) for a class, module or the program
-src/analyze.c ps_op_reopened an operator's presence
+src/analyze_strict.c ps_op_reopened an operator's presence
 src/analyze.c rd_builtin_string_method a name's presence
 src/analyze_desugar.c fwd_io_one_param_iter a name's presence in a File or IO reopening
 src/analyze_desugar.c iter_name_program_defined a name's presence in a reopened Array, Hash, Range or Enumerable
@@ -77,7 +85,6 @@ src/codegen_call.c emit_reopen_arm_test comp_cmethod_in_chain which classes defi
 src/codegen_call.c class_method_named a name's presence as a class method
 src/codegen_call.c format_method_is_own a name's presence in a reopened Array or Hash
 src/codegen_call.c poly_name_cmethod_claimed a name's presence as a class method
-src/codegen_call.c recv_user_defines a name's presence
 src/codegen_call.c reopened_owns a name's presence in a reopened builtin
 src/codegen_call.c string_reopen_defines a name's presence in a reopened String
 src/codegen_call.c toplevel_def a name's presence at the top level
@@ -194,7 +201,7 @@ src/analyze_util.c method_obj_lookup a Method object's method
 src/analyze_util.c ext_method_exported the method a class answers for an exported name (--ext-class)
 src/analyze_util.c ext_fwd_callee the method a class answers for the name a forwarder calls, or its initialize for `new` (--ext-class)
 src/codegen_call.c class_responds_to a Symbol argument's method (respond_to?)
-src/codegen_call.c method_hidden_from_reflection a reflected method's name
+src/codegen_call_refl.c method_hidden_from_reflection a reflected method's name
 src/codegen_call.c obj_responds_answer a Symbol argument's method (respond_to?)
 src/codegen_call.c respond_to_static_answer =qm a Symbol argument's method (respond_to?)
 src/codegen_call.c rt_probe_unfounded a Symbol argument's method (respond_to?)
@@ -264,22 +271,11 @@ src/analyze_desugar.c desugar_value_callable_forwards comp_method_in_chain a nam
 # version in call_target replaces
 src/analyze.c desugar_redef_version_calls the renaming of a redefined method's calls
 
-# the String sharing analysis and routes, which are being removed (#9258)
-src/analyze.c promote_shared_stored_strings_pass the String sharing analysis
-src/analyze.c strbuf_block_forward_container the String sharing analysis
-src/analyze.c strbuf_container_source_walk_body the String sharing analysis
-src/analyze.c strbuf_demand_user_elem_call the String sharing analysis
+# Class liveness and method presence queries across classes.
 src/analyze.c cr_live_weak which segment classes answer a constant call's name (class liveness)
 src/analyze.c cr_live_event which segment classes answer a constant call's name (class liveness)
 src/analyze.c class_takes_merge_argc whether the class's own merge takes the arguments
-src/codegen_call.c strbuf_call_picks_up the String sharing routes
 src/codegen_call.c user_defines_or_reads_walk which classes define or read the name
-src/codegen_stmt.c strbuf_route_boxed_exc_message the String sharing routes
-src/codegen_stmt.c strbuf_route_loop the String sharing routes
-src/codegen_stmt.c strbuf_route_operand the String sharing routes
-src/codegen_stmt.c strbuf_self_route_slot the String sharing routes
-src/codegen_stmt.c strbuf_tail_plain the String sharing routes
-src/codegen_util.c strbuf_reader_field_boxed the String sharing routes
 
 # Guard construction and callback reach read the table, not an ordinary call.
 src/analyze_pass.c cr_mark_implied the implicit-callback rows' method-table names

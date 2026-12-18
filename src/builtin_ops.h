@@ -174,6 +174,7 @@ typedef enum {
   BOPE_HASH_ASSOC,        /* assoc / rassoc */
   BOPE_HASH_COMPACT,      /* Hash#compact */
   /* Array (codegen_call_array.c) */
+  BOPE_ARRAY_BSEARCH,     /* Array#bsearch / #bsearch_index */
   BOPE_ARRAY_SHIFT_N,     /* Array#shift(n) / #pop(n) */
   BOPE_ARRAY_CYCLE_N,     /* Array#cycle(n) without a block, materialized */
   BOPE_ARRAY_LAST,        /* Array#last */
@@ -190,17 +191,19 @@ typedef enum {
   BOPE_ARRAY_MINMAX,      /* Array#minmax without a block */
   BOPE_ARRAY_SORT,        /* Array#sort */
   BOPE_ARRAY_UNIQ,        /* Array#uniq */
+  BOPE_ARRAY_FILL, /* Array#fill with a value or a block */
   BOPE_ARRAY_NMIN,        /* Array#min(n) / #max(n) without a block */
   BOPE_ARRAY_SUM0,        /* Array#sum without a seed or a block */
   BOPE_ARRAY_COMPACT_BANG, /* Array#compact! / #flatten! with no depth */
   BOPE_ARRAY_FLATTEN,     /* Array#flatten / #flatten(depth) / #flatten!(depth) */
-  BOPE_ARRAY_PUSH,        /* Array#push / << / append of one value (poly) */
   BOPE_ARRAY_INSERT_N,    /* Array#insert(i, v...) (poly) */
   BOPE_ARRAY_TRANSPOSE,   /* Array#transpose (poly) */
   BOPE_ARRAY_NIL_RECV,    /* Array#length / size / count / empty? / to_a / entries: a receiver that may be nil is tested */
   BOPE_ARRAY_ASSOC,       /* Array#assoc / #rassoc (poly) */
   BOPE_ARRAY_COMBINATION, /* Array#combination / #permutation and the repeated forms, blockless */
   BOPE_ARRAY_PRODUCT,     /* Array#product without a block */
+  BOPE_ARRAY_VALUES_AT, /* Array#values_at with indices */
+  BOPE_ARRAY_FETCH_VALUES, /* Array#fetch_values with indices */
   BOPE_ARRAY_FETCH_VALUES0, /* Array#fetch_values with no keys (typed) */
   BOPE_ARRAY_PRED0,       /* Array#all? / any? / none? / one? with no pattern or block */
   BOPE_ARRAY_DIG_N,       /* Array#dig with two or more keys (typed) */
@@ -900,21 +903,14 @@ int bop_share_named(TyKind fam, const char *name);
    written to out[0..max), their count answered, 0 when no row names it. */
 int bop_share_kinds(const char *name, int *out, int max);
 /* Hand and iterator contracts only: generated observations cover typed receivers. */
-/* A String method whose value is its receiver, or nil: a bang method that
-   answers it, or nil when it changed nothing (`strip!`, `gsub!`), and,
-   given a block, an iterator that answers it (`each_char`, `scan`, `tap`). */
-int bop_share_self_answer(const char *name, int has_block);
 
 /* ---- What a builtin iterator yields to its block, and answers (#6765) ----
    One row per receiver family, name and run of argument counts: where each
    value a step hands the block comes from, and what the call answers.
-   Three readers take their facts from these rows: the share analysis
-   (bop_share's BSH_ITER_* answers), the block-shape desugar
+   The readers are bop_share (the BSH_ITER_* contracts), the block-shape desugar
    (iter_shape_count) and ty_block_yield, which the forwarded-&callable
    desugar and the boxed-element widening (analyze_pass.c
-   widen_boxed_elem_sources) ask.
-   The families are TY_STRING, BOP_ANY_ARRAY, BOP_ANY_HASH, TY_RANGE,
-   TY_FLOAT_RANGE, TY_INT, TY_FLOAT, BOP_KERNEL and BOP_ANY_RECV. */
+   widen_boxed_elem_sources) ask. See iter_rows for the receiver families. */
 typedef enum {
   YS_NONE,
   YS_ELEM,      /* an element of the receiver */
@@ -946,7 +942,7 @@ typedef enum {
 /* Legacy coverage, to be cleared: today's readers do not all read every row
    (builtin_ops.c lists the gaps at the table). A PR that closes a gap clears
    its bit, with a test for the C it changes. */
-#define IRF_GAP_SHARE     1   /* the share analysis does not read the row */
+#define IRF_GAP_SHARE     1   /* bop_share skips this iterator row */
 #define IRF_GAP_SHAPE     2   /* the block-shape desugar does not read it */
 #define IRF_GAP_FWD       4   /* ty_block_yield does not: the forwarded-
                                  &callable desugar, and the boxed-element
@@ -1016,9 +1012,28 @@ TyKind iter_yield_kind(const IterRow *r, int k, TyKind rt);
    [key, value] pair. */
 int iter_shape_count(TyKind rt, const char *nm, int argc, TyKind *elem, int *hash_pair);
 /* --plan-check: the rows are well formed, no two rows of a family and name
-   take the same argument count, and every hand share row with an
-   iterator's answer overrides a row the share analysis reads with another
-   answer. Prints a "plan-check: iter-row-error" line per fault. */
+   take the same argument count, and an explicit iterator contract
+   overrides an eligible row with a different answer. Prints a
+   "plan-check: iter-row-error" line per fault. */
 void iter_rows_check(void);
+
+/* Layer 1 Math module primitive IDs for plain float-returning Math.* calls. */
+typedef enum {
+  BMATH_NONE = 0,
+  BMATH_SQRT, BMATH_SIN, BMATH_COS, BMATH_TAN,
+  BMATH_ASIN, BMATH_ACOS, BMATH_ATAN,
+  BMATH_SINH, BMATH_COSH, BMATH_TANH,
+  BMATH_ASINH, BMATH_ACOSH, BMATH_ATANH,
+  BMATH_EXP, BMATH_CBRT, BMATH_EXPM1, BMATH_LOG1P,
+  BMATH_ERF, BMATH_ERFC, BMATH_GAMMA,
+  BMATH_LOG, BMATH_LOG2, BMATH_LOG10,
+  BMATH_ATAN2, BMATH_HYPOT, BMATH_LOG_BASE
+} BopMathOp;
+
+/* Single Layer 1 catalog for plain float-returning Math.* operations, shared
+   by analyze_infer.c and codegen_call_module.c. Pass argc < 0 to match any
+   arity (type inference). */
+BopMathOp bop_math_lookup(const char *name, int argc);
+const char *bop_math_c_fn(BopMathOp op);
 
 #endif

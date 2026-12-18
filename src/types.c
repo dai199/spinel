@@ -69,9 +69,9 @@ static const PolyFace ty_poly_face_tbl[] = {
      kind, so leaving it out made a boxed Array's bsearch a NoMethodError.
      A String Range's bsearch is its TypeError, raised by its own row. */
   {"step", PF_RANGE | PF_FRANGE | PF_SRANGE | PF_TRANGE | PF_ORANGE, 0, 1, 1},
-  {"bsearch", PF_ARRAY | PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, 1},
+  {"bsearch", PF_ARRAY | PF_ARRAY_LIVE | PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, 1},
   /* bsearch_index with a block is Array's alone (a Range has none) */
-  {"bsearch_index", PF_ARRAY, 0, 0, 1},
+  {"bsearch_index", PF_ARRAY | PF_ARRAY_LIVE, 0, 0, 1},
   /* minmax is Range's own, read off the endpoints (a Float Range cannot be
      walked), beside the Enumerable row below that walks a collection */
   {"minmax", PF_RANGE | PF_FRANGE | PF_SRANGE, 0, 0, -1},
@@ -81,6 +81,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"group_by", PF_ENUM, 0, -1, 1}, {"partition", PF_ENUM, 0, -1, 1},
   {"each_with_object", PF_ENUM, 0, -1, 1}, {"chunk_while", PF_ENUM, 0, -1, 1},
   {"slice_when", PF_ENUM, 0, -1, 1},
+  /* the pattern forms: the materialized groups of the elements (emit_op_array_slice_groups) */
+  {"slice_before", PF_ENUM, 1, 1, 0}, {"slice_after", PF_ENUM, 1, 1, 0},
   /* Names served by unboxing to an Array, on an Array at run time; a mutator
      writes its result back into a typed original. */
   {"sort!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, -1}, {"sort_by!", PF_ARRAY | PF_MUT | PF_VAL_SELF, 0, 0, 1},
@@ -139,6 +141,8 @@ static const PolyFace ty_poly_face_tbl[] = {
   {"rassoc", PF_ARRAY, 1, 1, 0}, {"rassoc", PF_HASH, 1, 1, 0},
   {"fetch_values", PF_ARRAY, 0, 0, -1}, {"fetch_values", PF_ARRAY, 1, -1, 0},
   {"fetch_values", PF_HASH, 0, 0, -1}, {"fetch_values", PF_HASH, 1, -1, 0},
+  /* ...and the block form, the block's value for a missing index or key */
+  {"fetch_values", PF_ARRAY, 1, -1, 1}, {"fetch_values", PF_HASH, 1, -1, 1},
   /* fetch's block form: the dispatch that serves the argument forms has no
      block to call on a miss */
   {"fetch", PF_ARRAY, 1, 2, 1}, {"fetch", PF_HASH, 1, 2, 1},
@@ -169,19 +173,23 @@ static const PolyFace ty_poly_face_tbl[] = {
      (`x.merge(*hs)` passed the list itself, a TypeError): the typed
      emitter spreads them. A plain merge keeps its boxed arm. */
   {"merge", PF_HASH | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, -1},
+  /* and merge!'s and update's, blockless, which the typed emitter walks the list for */
+  {"merge!", PF_HASH | PF_MUT | PF_VAL_SELF | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, 0},
+  {"update", PF_HASH | PF_MUT | PF_VAL_SELF | PF_SPREAD | PF_SPREAD_ONLY, 0, -1, 0},
 
   {"union", PF_ARRAY, 0, 0, 0}, {"difference", PF_ARRAY, 0, 0, 0}, {"intersection", PF_ARRAY, 0, 0, 0},
   {"zip", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
   {"index", PF_ARRAY | PF_STRING, 0, 0, 0}, {"rindex", PF_ARRAY | PF_STRING, 0, 0, 0},
-  {"find_index", PF_ARRAY | PF_HASH, 0, 0, 0}, {"bsearch", PF_ARRAY, 0, 0, 0},
-  {"sort_by", PF_ARRAY | PF_HASH | PF_RANGE, 0, 0, 0},
+  {"find_index", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0}, {"bsearch", PF_ARRAY, 0, 0, 0},
+  {"sort_by", PF_ARRAY | PF_HASH | PF_RANGE | PF_SRANGE, 0, 0, 0},
   {"slice", PF_ARRAY | PF_STRING | PF_HASH, 0, 0, 0},
   {"start_with?", PF_STRING, 0, 0, 0}, {"end_with?", PF_STRING, 0, 0, 0},
   {"dedup", PF_STRING, 0, 0, 0}, {"encode!", PF_STRING | PF_MUT | PF_VAL_SELF, 0, 0, 0},
   {0, 0, 0, 0, 0}
 };
 static int face_row_matches(const PolyFace *r, int argc, int has_blk, int plain) {
-  if (!plain) return (r->flags & PF_SPREAD) || (r->argc_min == 0 && r->argc_max < 0 && r->blk != 0);
+  if (!plain) return ((r->flags & PF_SPREAD) && (r->blk < 0 || r->blk == (has_blk != 0))) ||
+                    (r->argc_min == 0 && r->argc_max < 0 && r->blk != 0);
   if (r->flags & PF_SPREAD_ONLY) return 0;
   if (argc < r->argc_min || (r->argc_max >= 0 && argc > r->argc_max)) return 0;
   return r->blk < 0 || r->blk == (has_blk != 0);
@@ -317,9 +325,8 @@ int ty_is_hash(TyKind t) {
   return 0;
 }
 TyKind ty_hash_of(TyKind key, TyKind val) {
-  /* Under the one-String mode a String handle keys and fills the same Hash
-     kinds as the bytes: the typed containers hold the handle
-     (string-one-repr-design.md). */
+  /* Select the Hash by Ruby type. The runtime keeps frozen String
+     keys as bytes and stores String values as handles. */
   for (unsigned i = 0; i < sizeof hash_tbl / sizeof hash_tbl[0]; i++)
     if (hash_tbl[i].key == key && hash_tbl[i].val == val) return hash_tbl[i].kind;
   return TY_UNKNOWN;

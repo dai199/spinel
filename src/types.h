@@ -78,6 +78,7 @@ enum {
   PF_TRANGE = 1 << 10, /* TY_TIME_RANGE: a Range of Times (step with a block) */
   PF_ORANGE = 1 << 11, /* TY_OBJ_RANGE: a Range of the program's objects (step with a block) */
   PF_OWNERS = 0xfff,
+  PF_ARRAY_LIVE = 1 << 23, /* read a boxed Array across yields without copying its elements */
   PF_MUT      = 1 << 12,  /* mutates the receiver: the result is written back through the box */
   PF_STR_BANG = 1 << 13, /* String value-form bang: re-enter the plain name, nil when unchanged */
   PF_STR_SELF = 1 << 14, /* ... but a bang that answers self (succ!/next!): never nil */
@@ -218,7 +219,10 @@ const char *ty_name(TyKind t);         /* legacy string tag, for diagnostics */
 int ty_builtin_ivar_less(TyKind t);    /* a builtin value that lays out no ivars */
 int ty_bivar_keyed(TyKind t);          /* ...whose ivars the runtime's map can hold */
 int ty_is_numeric(TyKind t);           /* INT, BIGINT, or FLOAT */
-int ty_is_string(TyKind t);            /* a String of either face: STRING or STRBUF */
+int ty_is_string(TyKind t);            /* TY_STRING. Repr distinguishes handles from byte views. */
+static inline int ty_is_range(TyKind t) {
+  return t == TY_RANGE || t == TY_FLOAT_RANGE || t == TY_STR_RANGE || t == TY_TIME_RANGE || t == TY_OBJ_RANGE;
+}
 static inline int ty_is_int_or_float(TyKind t)       { return t == TY_INT || t == TY_FLOAT; }
 static inline int ty_is_untyped(TyKind t)            { return t == TY_POLY || t == TY_UNKNOWN; }
 static inline int ty_is_nil_or_void(TyKind t)        { return t == TY_NIL || t == TY_VOID; }

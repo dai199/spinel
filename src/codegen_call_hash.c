@@ -48,10 +48,8 @@ int emit_op_hash_pattern(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int th = ++g_tmp, tv = ++g_tmp, tn = ++g_tmp, tc2 = ++g_tmp, ti = ++g_tmp, tp = ++g_tmp;
   buf_puts(b, "({ "); th = hold_operand(c, recv, TY_POLY, 1, th, 1, " ", b);
-  buf_printf(b, "sp_RbVal _t%d = ", tv);
-  emit_boxed(c, argv[0], b);
-  buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); sp_int _t%d = sp_poly_length(_t%d); sp_int _t%d = 0;",
-             tv, tn, th, tc2);
+  emit_root_boxed_node(c, argv[0], tv, " ", b);
+  buf_printf(b, "sp_int _t%d = sp_poly_length(_t%d); sp_int _t%d = 0;", tn, th, tc2);
   /* a CLASS pattern is a kind-of test, not equality: `h.any?(Array)`
      compared each pair to the class value and answered false (#3565).
      #count is the exception: it counts elements EQUAL to its argument
@@ -709,8 +707,8 @@ int emit_op_hash_replace(Compiler *c, const BopCtx *x, Buf *b) {
   TyKind ot = repr_as_ty(c, argv[0]);
   if (rt == TY_POLY_POLY_HASH && (cvk != TY_UNKNOWN || dyn || ty_is_hash(ot) || ot == TY_POLY)) {
     int th = ++g_tmp;
-    buf_printf(b, "({ sp_PolyPolyHash *_t%d = ", th); emit_expr(c, recv, b);
-    buf_printf(b, "; SP_GC_ROOT(_t%d); (void)sp_poly_hash_replace(sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH), ", th, th);
+    buf_puts(b, "({ "); emit_root_ptr_node(c, "sp_PolyPolyHash", recv, th, " ", b);
+    buf_printf(b, "(void)sp_poly_hash_replace(sp_box_obj(_t%d, SP_BUILTIN_POLY_POLY_HASH), ", th);
     if (cvk != TY_UNKNOWN) emit_boxed_text(c, cvk, cv.p ? cv.p : "NULL", b);
     else if (dyn) { buf_puts(b, "sp_kw_splat_conv("); emit_boxed(c, argv[0], b); buf_puts(b, ", 0)"); }
     else emit_boxed(c, argv[0], b);
@@ -826,7 +824,7 @@ int emit_op_hash_set_default(Compiler *c, const BopCtx *x, Buf *b) {
     /* (one representation: the values' slot holds the element, the handle) */
     if (is_nil) buf_puts(b, "NULL");
     else if (str_default) buf_puts(b, av);
-    else if (held && at == TY_POLY) buf_printf(b, "sp_strface_h_bytes(sp_poly_hval_s(%s))", av);
+    else if (held && at == TY_POLY) buf_printf(b, "sp_poly_hval_e(%s)", av);
     else if (held) { buf_puts(b, "sp_strface_h_bytes("); emit_coerce_text(c, argv[0], at, TY_STRING, CO_HOLD, av, "a Hash default", b); buf_puts(b, ")"); }
     else { buf_puts(b, "sp_strface_h_bytes("); emit_coerce(c, argv[0], TY_STRING, CO_HOLD, "a Hash default", b); buf_puts(b, ")"); }
     if (is_nil) buf_puts(b, ";");
@@ -889,7 +887,7 @@ int emit_op_hash_shift(Compiler *c, const BopCtx *x, Buf *b) {
     buf_printf(b, " const char *_t%d = _t%d->order[0];", tk, th);
   else
     buf_printf(b, " sp_int _t%d = _t%d->order[0];", tk, th);
-  buf_printf(b, " sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d);", tp, tp);
+  buf_puts(b, " "); emit_root_new(b, "sp_PolyArray", tp, "");
   if (rt == TY_POLY_POLY_HASH) buf_printf(b, " sp_PolyArray_push(_t%d, _t%d);", tp, tk);
   else if (kt == TY_SYMBOL) buf_printf(b, " sp_PolyArray_push(_t%d, sp_box_sym(_t%d));", tp, tk);
   else if (kt == TY_STRING) buf_printf(b, " sp_PolyArray_push(_t%d, SP_SEBOX(sp_String_key_handle(_t%d)));", tp, tk);
@@ -1169,7 +1167,9 @@ int emit_op_hash_take(Compiler *c, const BopCtx *x, Buf *b) {
   const int *argv = call_args(c->nt, x->id, &argc);
   int tn = ++g_tmp;
   buf_printf(b, "({ sp_int _t%d = ", tn); emit_int_expr(c, argv[0], b);
-  buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\"); ", tn);
+  /* (an Enumerable's first(n) and take(n) make their Array of n before the walk, enum_first, enum_take) */
+  buf_printf(b, "; if (_t%d < 0) sp_raise_cls(\"ArgumentError\", \"attempt to take negative size\");"
+                " if (_t%d > SP_ARY_MAX_SIZE) sp_ary_size_too_big(); ", tn, tn);
   char lim[24]; snprintf(lim, sizeof lim, "_t%d", tn);
   emit_hash_pairs_head_expr(c, recv, rt, hn, lim, b);
   buf_puts(b, "; })");
@@ -1222,8 +1222,8 @@ int emit_op_hash_assoc(Compiler *c, const BopCtx *x, Buf *b) {
   buf_printf(b, "({ sp_%sHash *_t%d = ", hn, th); emit_expr(c, recv, b); buf_puts(b, ";");
   if (env) buf_printf(b, " SP_GC_ROOT(_t%d);", th);
   /* store argument */
-  /* (one-String mode: ENV.assoc's pair holds the argument itself, which
-     the caller can change, so its handle is held and boxed) */
+  /* ENV.assoc returns the original key in its pair. Keep the key's
+     handle so a later mutation remains visible. */
   int one_k = env && !is_rassoc && repr_as_ty(c, argv[0]) == TY_STRING;
   int tk = one_k ? ++g_tmp : 0;
   if (one_k) {
@@ -1338,6 +1338,7 @@ typedef enum {
   OS_TEXT,    /* inspect (any argc) / to_s (0-arg): NULL-safe inspect with nil fallback a */
   OS_SYM_KEY, /* symbol-keyed query: a + recv + ", " + key(argv[0]) + b */
   OS_ASET,    /* 2-arg []= */
+  OS_RESPONDS, /* respond_to?: a member's reader or writer, or a method of its own (sp_OpenStruct_responds) */
 } OpenStructOp;
 
 typedef struct {
@@ -1362,7 +1363,7 @@ static const OpenStructArm *find_ostruct_arm(const char *m, int argc) {
        call, and nil.to_s is the one shared empty String. */
     { "inspect",     0, -1, OS_TEXT,    "sp_str_from_bytes(\"nil\", 3)",   NULL },
     { "to_s",        0,  0, OS_TEXT,    "sp_str_empty",                    NULL },
-    { "respond_to?", 1, -1, OS_SYM_KEY, "(sp_OpenStruct_has(",             ") ? 1 : 0)" },
+    { "respond_to?", 1, -1, OS_RESPONDS, NULL,                             NULL },
     { "[]",          1,  1, OS_SYM_KEY, "sp_OpenStruct_get(",              ")" },
     /* delete_field(name); its block form is split ahead of here on the test
        (desugar_ostruct_delete_field_block) */
@@ -1408,6 +1409,53 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
     nd_stamp(id, ND_SWITCH);
     return 1;
   }
+  /* delete_field on a boxed value an OpenStruct may be: the member leaves
+     when the value is one, and any other value has no such method. The
+     block form's test (__ostruct_deletable, desugar_ostruct_delete_field_block)
+     raises as delete_field does. A class of the program's own that answers
+     the name keeps the poly dispatch. */
+  int odk = recv >= 0 ? ostruct_boxed_delete_call(c, id) : 0;
+  if (odk && repr_of(c, recv).kind == RK_BOXED) {
+    int dl = odk == 1;
+    int tv = ++g_tmp, tk = ++g_tmp;
+    buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+    emit_root_boxed_node(c, argv[0], tk, " ", b);
+    buf_printf(b, "if (!(_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OPENSTRUCT)) sp_raise_nomethod(sp_nomethod_msg_args(\"delete_field\", _t%d, 1, &_t%d)); ", tv, tv, tv, tk);
+    if (dl) {
+      int bx = repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, id) == TY_POLY;
+      buf_printf(b, "sp_RbVal _t%d = sp_OpenStruct_delete_field((sp_OpenStruct *)_t%d.v.p, sp_OpenStruct_key(_t%d)); ",
+                 tk + 1, tv, tk);
+      ++g_tmp;
+      if (bx) buf_printf(b, "_t%d; })", tk + 1);
+      else {
+        char rv[24]; snprintf(rv, sizeof rv, "_t%d", tk + 1);
+        emit_unbox_repr(c, repr_of(c, id), rv, b); buf_puts(b, "; })");
+      }
+    }
+    else buf_printf(b, "sp_OpenStruct_deletable((sp_OpenStruct *)_t%d.v.p, sp_OpenStruct_key(_t%d)); })", tv, tk);
+    return 1;
+  }
+  /* a member writer `o.k = v` on such a value (ostruct_boxed_member_write):
+     the value, as an assignment answers it */
+  if (recv >= 0 && repr_of(c, recv).kind == RK_BOXED && ostruct_boxed_member_write(c, id)) {
+    char mem[256];
+    if (setter_base_name(name, mem, sizeof mem)) {
+      int tv = ++g_tmp, tk = ++g_tmp;
+      buf_puts(b, "({ "); emit_root_boxed_node(c, recv, tv, " ", b);
+      emit_root_boxed_node(c, argv[0], tk, " ", b);
+      buf_printf(b, "if (_t%d.tag == SP_TAG_OBJ && _t%d.cls_id == SP_BUILTIN_OPENSTRUCT) sp_OpenStruct_set((sp_OpenStruct *)_t%d.v.p, sp_sym_intern(\"", tv, tv, tv);
+      emit_c_escaped(b, mem);
+      buf_printf(b, "\"), _t%d); else sp_raise_nomethod(sp_nomethod_msg_args(\"", tk);
+      emit_c_escaped(b, name);
+      buf_printf(b, "\", _t%d, 1, &_t%d)); ", tv, tk);
+      if (repr_of(c, id).kind == RK_BOXED || repr_as_ty(c, id) == TY_POLY) buf_printf(b, "_t%d; })", tk);
+      else {
+        char rv[24]; snprintf(rv, sizeof rv, "_t%d", tk);
+        emit_unbox_repr(c, repr_of(c, id), rv, b); buf_puts(b, "; })");
+      }
+      return 1;
+    }
+  }
   /* OpenStruct: a dynamic member bag (#3135). `o.k` / `o[:k]` read a boxed
      value (nil when absent), `o.k = v` / `o[:k] = v` write, plus a small
      fixed method surface. Any other bare name is a member access; the names
@@ -1430,6 +1478,11 @@ int emit_call_openstruct_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
           buf_puts(b, arm->a); emit_expr(c, recv, b); buf_puts(b, ", ");
           emit_ostruct_key(c, argv[0], b);
           buf_puts(b, arm->b);
+          return 1;
+        case OS_RESPONDS:
+          buf_puts(b, "(sp_OpenStruct_responds("); emit_expr(c, recv, b); buf_puts(b, ", sp_sym_to_s_frozen(");
+          emit_ostruct_key(c, argv[0], b);
+          buf_puts(b, ")) ? 1 : 0)");
           return 1;
         case OS_ASET: {
           int tv = ++g_tmp;
@@ -1499,7 +1552,7 @@ int emit_call_hash_value_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, 
         buf_puts(b, "; ");
         if (hvm == HVM_VALUES_AT) {
           int ta = ++g_tmp;
-          buf_printf(b, "sp_PolyArray *_t%d = sp_PolyArray_new(); SP_GC_ROOT(_t%d); ", ta, ta);
+          emit_root_new(b, "sp_PolyArray", ta, " ");
           for (int a = 0; a < argc; a++) {
             buf_puts(b, "(void)("); emit_boxed(c, argv[a], b); buf_puts(b, "); ");
             char dv[24]; snprintf(dv, sizeof dv, "_t%d", t);
