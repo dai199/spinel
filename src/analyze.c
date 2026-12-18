@@ -41935,26 +41935,6 @@ static int psb_call_may_reach(Compiler *c, int call, const Scope *sc) {
    (dyn), which the split tests for where it runs: one that parameter's
    calls pass converts as any other. */
 static int psb_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
-/* Not every call of the method's name: a bare `initialize(x)` of DateTime reached BlobMetadata#initialize, and `Struct.new(:json)` DateTime.new */
-static int psb_call_reaches(Compiler *c, int call, int si) {
-  const NodeTable *nt = c->nt;
-  const Scope *sc = &c->scopes[si];
-  int cls = sc->class_id, rv = nt_ref(nt, call, "receiver");
-  if (psb_any_class(c, cls)) return 1;
-  if (rv < 0 || nt_kind(nt, rv) == NK_SelfNode) {
-    const Scope *cs = comp_scope_of(c, call);
-    if (!cs || psb_any_class(c, cs->class_id) || cs->is_cmethod != sc->is_cmethod) return 1;
-    if (ie_rebound_node(c, call) || ie_class_of(c, call) != -1 || ie_class_eval_target(c, call) != -2) return 1;
-    if (!sc->is_cmethod) return call_target(c, call, cs->class_id, sc->name, 0, NULL) == si || is_descendant(c, cls, cs->class_id);
-    return cs->class_id == cls || is_descendant(c, cs->class_id, cls);
-  }
-  if (!sc->is_cmethod) return 1;
-  int ks[16], nk = new_recv_classes(c, rv, ks, 16);
-  if (nk <= 0) return 1;
-  for (int i = 0; i < nk; i++)
-    if (ks[i] == cls || is_descendant(c, ks[i], cls)) return 1;
-  return 0;
-}
 static void psb_param_args(Compiler *c, int node, const char *vn, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   int si = c->nscope[node];
@@ -42013,7 +41993,6 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     const char *cnm = nt_str(nt, call, "name");
     if (nt_kind(nt, call) != NK_CallNode) continue;
     if (!sp_streq(cnm, sc->name) && !(is_init && sp_streq(cnm, "new") && psb_new_may_run(c, call, sc->class_id))) continue;
-    if (sp_streq(cnm, sc->name) && !psb_call_reaches(c, call, si)) continue;
     int ac = 0; const int *av = call_args(nt, call, &ac);
     if (pos >= ac) continue;
     if (!psb_call_may_reach(c, call, sc)) continue;
