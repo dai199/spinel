@@ -43073,7 +43073,10 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
     int rv = nt_ref(nt, call, "receiver");
     int is_new = is_init && sp_streq(cnm, "new"), nk[4];
     /* Not every `new`: counting one on a receiver of unknown class as no guess filled the table for net/http beside json (psb_full_table_net_http_json) */
-    int on_guess = shared && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv)) &&
+    /* Not a guess on a constant naming a class: `ActiveSupport::Duration.sub(t, d)` inside a guess was skipped as one, and Duration.sub's
+       parameters took only `s.sub(/re/, "x")`'s Regexp and String */
+    int const_cls = rv >= 0 && nt_is_const_ref_kind(nt_kind(nt, rv)) && const_node_class_index(c, rv) >= 0;
+    int on_guess = shared && rv >= 0 && nt_kind(nt, rv) != NK_SelfNode && !ty_is_object(infer_type(c, rv)) && !const_cls &&
                    !(is_new && new_recv_classes(c, rv, nk, 4) > 0);
     /* Not a guess inside a guess: `opts[:as_json]` reached Flash#[], whose `@notice = value` took every `x[k] = v` of the program; a `new` stays, as `k.new(:abs)` of a local class is how the Symbol gets there */
     /* Not the call that opened the guess: `r[:upcase]` on a boxed `r` reaches its own Symbol through Outer#[]'s `v` */
