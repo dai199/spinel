@@ -42142,7 +42142,7 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
    followed there take room of their own (nguess), so they do not fill
    the record a certain call's parameter is cut at, and so do the
    literals found there (nvguess) in v. hash: a Hash literal reaches it. */
-typedef struct { int scope, pos, elems, depth, guess; } PsbParam;
+typedef struct { int scope, pos, elems, depth, guess, call; } PsbParam;
 /* mv: the containers psb_mutations followed in this query, each with the
    shallowest depth it was followed at, apart on a guess (spec) or not */
 typedef struct { int kind; const char *vn; int key, by_class, spec, depth; } PsbSymMut;
@@ -42326,15 +42326,17 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
      one of them passes is not seen, so the value is taken as a Symbol made
      at run time, as with the record full */
   if (depth >= 8) { if (!s->spec) s->dyn = 1; return; }
-  int guess = s->spec > 0, seen = -1;
+  /* (a guess's walk is its opener's: another opener reaching the same parameter collects its own Symbol, which the guard lets through only for it) */
+  int guess = s->spec > 0, call_key = guess ? s->spec_call : -1, seen = -1;
   for (int k = 0; k < s->npv && seen < 0; k++)
-    if (s->pv[k].scope == si && s->pv[k].pos == pos && s->pv[k].elems == elems && s->pv[k].guess == guess) seen = k;
+    if (s->pv[k].scope == si && s->pv[k].pos == pos && s->pv[k].elems == elems && s->pv[k].guess == guess &&
+        s->pv[k].call == call_key) seen = k;
   if (seen >= 0 && s->pv[seen].depth <= depth) return;
   if (seen < 0) {
     if ((guess ? s->nguess : s->npv - s->nguess) == PSB_PARAMS) { if (!guess) s->dyn = 1; return; }
     seen = s->npv++;
     s->nguess += guess;
-    s->pv[seen] = (PsbParam){ si, pos, elems, depth, guess };
+    s->pv[seen] = (PsbParam){ si, pos, elems, depth, guess, call_key };
   }
   s->pv[seen].depth = depth;
   int shared = dsend_builtin_name(c, sc->name);
