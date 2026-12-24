@@ -1,0 +1,87 @@
+# Fork only: run Spinel compiles on hosted runners, for ~/.local/bin/rh-lab.
+name: compile-lab
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Name of the run, by which rh-lab finds it
+        required: true
+      builds:
+        description: 'The Spinels to have built: [{"repo":"matz/spinel","sha":"..."}]'
+        required: true
+      runs:
+        description: 'What to run: [{"name":"a","sha":"...","tree":"<file on lab-trees>","cmd":"spinel --rbs . x.rb -c -o /dev/null"}]'
+        required: true
+run-name: lab ${{ inputs.tag }}
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.builds) }}
+    steps:
+      - id: cache
+        uses: actions/cache@v5
+        with:
+          path: spinel.tzst
+          key: lab-spinel-ubuntu-24.04-${{ matrix.sha }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ matrix.repo }}
+          ref: ${{ matrix.sha }}
+          path: spinel
+          persist-credentials: false
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cd spinel
+          make deps > /tmp/deps.log 2>&1 || { tail -40 /tmp/deps.log; exit 1; }
+          make -j"$(nproc)" > /tmp/make.log 2>&1 || { tail -60 /tmp/make.log; exit 1; }
+          rm -rf .git build/prism vendor/*/.git
+          cd .. && tar --zstd -cf spinel.tzst spinel && ls -la spinel.tzst
+  run:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include: ${{ fromJSON(inputs.runs) }}
+    name: run ${{ matrix.name }}
+    steps:
+      - uses: actions/cache/restore@v5
+        with:
+          path: spinel.tzst
+          key: lab-spinel-ubuntu-24.04-${{ matrix.sha }}
+          fail-on-cache-miss: true
+      - uses: actions/checkout@v6
+        with:
+          ref: lab-trees
+          path: trees
+          persist-credentials: false
+      - name: run
+        env:
+          NAME: ${{ matrix.name }}
+          TREE: ${{ matrix.tree }}
+          CMD: ${{ matrix.cmd }}
+        run: |
+          tar --zstd -xf spinel.tzst && mkdir -p tree out
+          tar -xzf "trees/$TREE" -C tree
+          export PATH="$PWD/spinel/bin:$PATH" OUT="$PWD/out"
+          cd tree
+          set +e
+          /usr/bin/time -f 'LAB user=%U sys=%S wall=%e rss_kb=%M' -o "$OUT/time.txt" bash -c "$CMD" > "$OUT/log.txt" 2>&1
+          rc=$?
+          echo "LAB name=$NAME rc=$rc $(tail -1 "$OUT/time.txt")" | tee "$OUT/result.txt"
+          tail -c 60000 "$OUT/log.txt"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: lab-${{ matrix.name }}
+          path: out
+          retention-days: 5
