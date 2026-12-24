@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 18
       matrix:
         include: ${{ fromJSON(inputs.runs) }}
     name: run ${{ matrix.name }}
@@ -73,11 +73,15 @@ jobs:
           tar --zstd -xf spinel.tzst && mkdir -p tree out
           tar -xzf "trees/$TREE" -C tree
           export PATH="$PWD/spinel/bin:$PATH" OUT="$PWD/out"
+          sudo sysctl -qw kernel.perf_event_paranoid=-1
           cd tree
           set +e
-          /usr/bin/time -f 'LAB user=%U sys=%S wall=%e rss_kb=%M' -o "$OUT/time.txt" bash -c "$CMD" > "$OUT/log.txt" 2>&1
+          # The instructions are the number to compare: runners differ in speed.
+          /usr/bin/time -f 'user=%U sys=%S wall=%e rss_kb=%M' -o "$OUT/time.txt" \
+            perf stat -e instructions:u -x, -o "$OUT/perf.txt" bash -c "$CMD" > "$OUT/log.txt" 2>&1
           rc=$?
-          echo "LAB name=$NAME rc=$rc $(tail -1 "$OUT/time.txt")" | tee "$OUT/result.txt"
+          ins=$(awk -F, '/instructions/{printf "%.1fG", $1/1e9}' "$OUT/perf.txt")
+          echo "LAB name=$NAME rc=$rc instructions=$ins $(tail -1 "$OUT/time.txt")" | tee "$OUT/result.txt"
           tail -c 60000 "$OUT/log.txt"
       - uses: actions/upload-artifact@v7
         if: always()
