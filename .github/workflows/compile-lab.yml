@@ -74,11 +74,14 @@ jobs:
           tar -xzf "trees/$TREE" -C tree
           export PATH="$PWD/spinel/bin:$PATH" OUT="$PWD/out"
           sudo sysctl -qw kernel.perf_event_paranoid=-1
+          # Not /usr/bin/perf: it refuses a runner whose kernel is newer than the image's tools. Any version's own binary counts.
+          perf=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2> /dev/null | tail -1)
+          "$perf" stat -e instructions:u true
           cd tree
           set +e
           # The instructions are the number to compare: runners differ in speed.
           /usr/bin/time -f 'user=%U sys=%S wall=%e rss_kb=%M' -o "$OUT/time.txt" \
-            perf stat -e instructions:u -x, -o "$OUT/perf.txt" bash -c "$CMD" > "$OUT/log.txt" 2>&1
+            "$perf" stat -e instructions:u -x, -o "$OUT/perf.txt" bash -c "$CMD" > "$OUT/log.txt" 2>&1
           rc=$?
           ins=$(awk -F, '/instructions/{printf "%.1fG", $1/1e9}' "$OUT/perf.txt")
           echo "LAB name=$NAME rc=$rc instructions=$ins $(tail -1 "$OUT/time.txt")" | tee "$OUT/result.txt"
