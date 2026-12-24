@@ -10,7 +10,7 @@ on:
         description: 'The Spinels to have built: [{"repo":"matz/spinel","sha":"..."}]'
         required: true
       runs:
-        description: 'What to run: [{"name":"a","sha":"...","tree":"<file on lab-trees>","cmd":"spinel --rbs . x.rb -c -o /dev/null"}]'
+        description: 'What to run: [{"name":"a","sha":"...","tree":"<branch>:<file>","cmd":"spinel --rbs . x.rb -c -o /dev/null"}]'
         required: true
 run-name: lab ${{ inputs.tag }}
 permissions:
@@ -59,31 +59,32 @@ jobs:
           path: spinel.tzst
           key: lab-spinel-ubuntu-24.04-${{ matrix.sha }}
           fail-on-cache-miss: true
-      - uses: actions/checkout@v6
-        with:
-          ref: lab-trees
-          path: trees
-          persist-credentials: false
       - name: run
         env:
           NAME: ${{ matrix.name }}
           TREE: ${{ matrix.tree }}
           CMD: ${{ matrix.cmd }}
+          COUNT: ${{ matrix.count }}
         run: |
           tar --zstd -xf spinel.tzst && mkdir -p tree out
-          tar -xzf "trees/$TREE" -C tree
+          curl -sfL --retry 3 "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/${TREE%%:*}/${TREE#*:}" | tar -xz -C tree
           export PATH="$PWD/spinel/bin:$PATH" OUT="$PWD/out"
           sudo sysctl -qw kernel.perf_event_paranoid=-1
           # Not /usr/bin/perf: it refuses a runner whose kernel is newer than the image's tools. Any version's own binary counts.
           perf=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2> /dev/null | tail -1)
-          "$perf" stat -e instructions:u true
+          count=("$perf" stat -e instructions:u -x, -o "$OUT/perf.txt")
+          # Some runners have no counter. A job that asks for the count stops here, and rh-lab sends it again.
+          if ! "$perf" stat -e instructions:u true > /dev/null 2>&1; then
+            [ "$COUNT" != true ] || { echo "LAB name=$NAME no counter" | tee "$OUT/result.txt"; exit 0; }
+            count=()
+          fi
           cd tree
           set +e
           # The instructions are the number to compare: runners differ in speed.
           /usr/bin/time -f 'user=%U sys=%S wall=%e rss_kb=%M' -o "$OUT/time.txt" \
-            "$perf" stat -e instructions:u -x, -o "$OUT/perf.txt" bash -c "$CMD" > "$OUT/log.txt" 2>&1
+            "${count[@]}" bash -c "$CMD" > "$OUT/log.txt" 2>&1
           rc=$?
-          ins=$(awk -F, '/instructions/{printf "%.1fG", $1/1e9}' "$OUT/perf.txt")
+          ins=$(awk -F, '/instructions/{printf "%.1fG", $1/1e9}' "$OUT/perf.txt" 2> /dev/null)
           echo "LAB name=$NAME rc=$rc instructions=$ins $(tail -1 "$OUT/time.txt")" | tee "$OUT/result.txt"
           tail -c 60000 "$OUT/log.txt"
       - uses: actions/upload-artifact@v7
