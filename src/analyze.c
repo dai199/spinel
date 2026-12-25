@@ -46142,7 +46142,10 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
      one argument, a C error, so the arms take each count, as they do for
      delete and count) */
   int str_any = variadic == 1 && recv >= 0 && infer_type(c, recv) == TY_STRING;
-  if (variadic != 2 && !kfn_own && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
+  /* (a builtin's constant whose class method gave the counts, splat_builtin_spec_range, reaches no method of the
+     program's: `def open(*a)` in some class left a `File.open(*a)` made for a boxed value its Array for the path) */
+  int const_own = spec && !range && recv >= 0 && nt_is_const_ref_kind(nt_kind(nt, recv)) && !nt_name_is(nt, recv, SYM_KERNEL);
+  if (variadic != 2 && !kfn_own && !const_own && !splat_recv_is_builtin_literal(nt, id) && !cplan_builtin_call(c, id) &&
       !splat_recv_is_builtin_subclass(c, id, cnm)) {
     for (int si = 0; si < c->nscopes; si++) {
       Scope *s = &c->scopes[si];

@@ -1,0 +1,8 @@
+"b.rb"
+"b"
+[:basename, ["/a/b.rb"]]
+false
+[:exist, []]
+[1, "two"]
+[:load, [1, 2]]
+wrong number of arguments (given 0, expected 1..2)
