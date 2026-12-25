@@ -32,3 +32,20 @@ p halves("/a/b")
 p Call.new(File, ["/a/b"]).run(:split) { |x| x }
 p Call.new(Text.new, [1]).run(:split) { |x| x }
 p Call.new("a b", [" "]).run(:split)
+
+# a count it does not take: the block is converted first
+def refused(*a)
+  b = false
+  File.open(*a, &b)
+rescue TypeError, ArgumentError => e
+  e.class
+end
+p refused
+
+def counted(*a)
+  b = nil
+  File.open(*a, &b)
+rescue TypeError, ArgumentError => e
+  e.class
+end
+p counted

@@ -10,3 +10,5 @@ File
 ["/a", "b"]
 [:split, [1], 1]
 ["a", "b"]
+TypeError
+ArgumentError

@@ -46474,7 +46474,7 @@ static int splat_dispatch_on_length(Compiler *c, int id, const int *argv, int ar
   int arm = ast_call(nt, -1, "raise", eargs);
   /* A rejected count converts &expr like the successful arms.
      The generated raise never invokes the block. */
-  int ctor_convert = (ctor >= 0 || string_edit_ignores_block(nt, id, cnm)) && bxk != NK_SymbolNode && bxk != NK_NilNode &&
+  int ctor_convert = (ctor >= 0 || string_edit_ignores_block(nt, id, cnm) || (blk >= 0 && splat_class_block(c, id, blk))) && bxk != NK_SymbolNode && bxk != NK_NilNode &&
                      !an_call_blk_is_own_param(c, id);
   nt_node_set_ref(nt, arm, "block", ctor_convert ? nt_clone_subtree(nt, blk) : -1);
   /* (Kernel's raise, the compiler's own: a program's `def raise` is not the ArgumentError CRuby raises here) */
