@@ -10918,6 +10918,46 @@ static int cvb_redo_raises(Compiler *c) {
   cvb_redo.n = k;
   return changed;
 }
+/* Is the value of id the method's: a `return`'s, or its body's last, through an `if`, a sequence or an `||`? */
+static int cvb_is_returned(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const int *par = nt_parents((NodeTable *)nt);
+  for (int n = id, p = par[id]; p >= 0; n = p, p = par[p]) {
+    switch (nt_kind(nt, p)) {
+      case NK_ReturnNode: case NK_DefNode: return 1;
+      case NK_StatementsNode: {
+        int bn = 0; const int *bb = nt_arr(nt, p, "body", &bn);
+        if (bn == 0 || bb[bn - 1] != n) return 0;
+        break;
+      }
+      case NK_IfNode: case NK_UnlessNode:
+        if (nt_ref(nt, p, "predicate") == n) return 0;
+        break;
+      case NK_ArgumentsNode:
+        if (par[p] < 0 || nt_kind(nt, par[p]) != NK_ReturnNode) return 0;
+        break;
+      case NK_BeginNode:
+        if (nt_ref(nt, p, "else_clause") >= 0 && nt_ref(nt, p, "statements") == n) return 0;
+        break;
+      case NK_ElseNode: case NK_ParenthesesNode: case NK_OrNode: break;
+      default: return 0;
+    }
+  }
+  return 0;
+}
+/* May a value of set rs be an instance that `[]` indexes: a Hash, a Proc, an OpenStruct or a program's own? A Class
+   object and a Hash in one Array (a Rack env held beside a page class) is an index far more often than a maker's call.
+   (not a String or an Array: the facts of any Array's element say it may be one; there, only where a signature
+   declares the method that returns the call's value to return something else than such a class) */
+static int cvb_may_be_indexed(Compiler *c, int id, const ClsSet *rs) {
+  const Scope *sc = comp_scope_of(c, id);
+  if (sc && sc->ret_rbs_seeded && sc->ret_rbs_type != TY_UNKNOWN && sc->ret_rbs_type != TY_POLY && !ty_is_object(sc->ret_rbs_type) &&
+      !ty_is_array(sc->ret_rbs_type) && !ty_is_hash(sc->ret_rbs_type) && cvb_is_returned(c, id)) return 1;
+  if (rs->os || rs->pr || (rs->bv && cls_bk_has(rs, CORE_HASH))) return 1;
+  for (int k = 0; k < c->cls_fact_ncls && k < c->nclasses; k++)
+    if (cls_set_has(rs, k) && comp_method_in_chain(c, k, "[]", NULL) >= 0) return 1;
+  return 0;
+}
 /* Does program class k take an arm of cvb_split for call id's nm, a class
    below a builtin whose class method of that name makes or finds its
    value (`class Row < String`, `k.new("s")`; a Time's `k.at(0)`; an
@@ -10939,7 +10979,7 @@ static int cvb_builtin_sub_takes(Compiler *c, int id, const ClsSet *rs, int k, c
   static const char *const makers[] = { "new", "[]", "at", "now", "mktime", "local", "utc", "gm", NULL };
   int mk = 0;
   for (int i = 0; makers[i] && !mk; i++) mk = sp_streq(makers[i], nm);
-  if (!mk) return 0;
+  if (!mk || (sp_streq(nm, "[]") && cvb_may_be_indexed(c, id, rs))) return 0;
   int known = 0;
   for (int i = 0; roots[i] && !known; i++) known = sp_streq(roots[i], root);
   return known && call_target(c, id, k, nm, CT_CMETHOD, NULL) < 0;
