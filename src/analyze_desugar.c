@@ -11468,7 +11468,12 @@ static int cvb_split(Compiler *c, int id, const char *nm, const int *bval, int n
       arm = nt_clone_subtree(nt, id);
       nt_node_set_ref(nt, arm, "receiver", kc2);
       nt_node_set_int(nt, arm, "cvb_split", 1);
-      if (spl_arms) spl_arms[nspl++] = arm;
+      /* (no longer a send's arm on any class: spread by the counts of an instance's method of the name, `File.open(*a)`
+         kept a last arm that hands the Array over as the path) */
+      if (spl_arms) {
+        nt_node_set_int(nt, arm, "dyn_arm", 0);
+        spl_arms[nspl++] = arm;
+      }
     }
     /* the pass that makes `K.now` a K ran before this arm existed */
     if (i >= ntime0) an_rewrite_array_subclass_new(c, arm);
