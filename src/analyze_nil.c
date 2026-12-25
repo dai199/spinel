@@ -75,6 +75,7 @@ typedef struct { int region; const char *name; unsigned char w; } NFRegion;
    of `name`, extended lazily through the queried statement index. */
 typedef struct { int stmts; const char *name; unsigned char *guarded; int n, cap; } NFStmtGuard;
 
+typedef struct { const char *name; int cls; } NFReader;
 typedef struct {
   Compiler *c;
   const NodeTable *nt;
@@ -98,12 +99,15 @@ typedef struct {
   unsigned char *pl_disp;
   int *yield_nil;         /* per method scope: a value its yields may answer is nil */
   int *byname; int nbyname; /* the instance methods, sorted by name */
+  NFReader *rdname; int nrdname; /* the attr readers, sorted by name */
+  int nil_methods;        /* the program defines a method in NilClass */
   int *kid_head, *kid_next, *kid_to; /* per class: the classes right below it
                              (subclasses, and includers of a module) */
   int *dfs, *seen, stamp; /* nf_ivar's walk: its stack, and the classes it met */
   unsigned char *mod;     /* per class: a module some class includes */
   int round;
   int changed;
+  int leaf;               /* new_sets_ivar: the class whose instance is made */
   int all_ivars_nil;      /* an instance_variable_set the program makes */
   ANameHash dyn;          /* method names a send or a method(:m) reaches: a set,
                              asked once per method of the program */
@@ -119,7 +123,8 @@ enum { NF_EL_HOLDS = 1, NF_EL_STORED = 2 };
 enum { NF_CVAR = -2, NF_TOP_IVAR = -3,
        NF_ELEM_IVAR = -4, /* an ivar's Array element flag a write no class
                              family carries marks, by name (nf_elem_ivar_op) */
-       NF_ELEM_ANY = -5   /* the same, any write of the name */ };
+       NF_ELEM_ANY = -5,  /* the same, any write of the name */
+       NF_BOXED_READER = -6 /* a reader's value on a boxed receiver, by name */ };
 
 static unsigned nf_ivar_hash(int cls, const char *name) {
   return sp_strhash(name) * 31u + (unsigned)(cls + 1);
@@ -215,6 +220,11 @@ static int nf_written_before(NF *f, int rd, ElabVar kind, const char *name) {
 /* The user method call node id reaches (cplan_user_fresh), asked once: the
    plan reads the settled types and tables, which the rounds do not change */
 static int nf_plan(NF *f, int id, int *owner, int *dispatch) {
+  if (!f->pl_mi) {   /* (new_sets_ivar, ahead of the settled types: super and self's methods, by name) */
+    const char *nm = nt_str(f->nt, id, "name");
+    if (nt_is_super_kind(nt_kind(f->nt, id))) return cplan_super_target(f->c, id, comp_scope_of(f->c, id), NULL);
+    return nm ? call_target(f->c, id, f->leaf, nm, 0, NULL) : -1;
+  }
   if (f->pl_mi[id] == -2) {
     const CallPlan p = cplan_user_fresh(f->c, id);
     f->pl_mi[id] = p.dispatch == CP_REFUSE ? -1 : p.mi;
@@ -247,12 +257,14 @@ static int nf_ivar_def_list(NF *f, int st, const char *ivn, int mi, int depth) {
 /* A raise ends no path normally: it writes every ivar. Only raise and fail
    (a throw is caught by the method's caller, which goes on), and only the
    Kernel's: an_call_raises knows a program's own `raise` returns. */
-static int nf_raises(Compiler *c, int n) {
+static int nf_raises(NF *f, int n) {
+  Compiler *c = f->c;
   const NodeTable *nt = c->nt;
   n = nt_paren_single(nt, n);
   if (n >= 0 && nt_kind(nt, n) == NK_StatementsNode) {
     int bn = 0; const int *b = nt_arr(nt, n, "body", &bn);
-    return bn > 0 && nf_raises(c, b[bn - 1]);
+    /* (`return if quiet; raise`: a path ends in the return) */
+    return bn > 0 && vp_first_exit(nt, n, f->rj) < 0 && nf_raises(f, b[bn - 1]);
   }
   return n >= 0 && an_call_raises(c, n);
 }
@@ -264,16 +276,24 @@ static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth) {
   Compiler *c = f->c;
   const NodeTable *nt = f->nt;
   if (n < 0 || depth > 8) return 0;
+  /* (a return in what runs ahead of the arms or the call, `if (return if quiet; true)`, leaves before any write) */
+  static const char *const ahead[] = { "predicate", "receiver", "arguments" };
+  for (int i = 0; i < 3; i++) {
+    int a = nt_ref(nt, n, ahead[i]);
+    if (a >= 0 && vp_first_exit(nt, a, f->rj) >= 0) return 0;
+  }
   switch (nt_kind(nt, n)) {
   case NK_InstanceVariableWriteNode: case NK_InstanceVariableOrWriteNode: {
     const char *wn = nt_str(nt, n, "name");
-    if (wn && sp_streq(wn, ivn)) return 1;
+    /* (`@v = (return if quiet; 1)` may leave before its store) */
+    if (wn && sp_streq(wn, ivn) && vp_first_exit(nt, nt_ref(nt, n, "value"), f->rj) < 0) return 1;
     return nf_ivar_def(f, nt_ref(nt, n, "value"), ivn, mi, depth);
   }
   case NK_LocalVariableWriteNode:
     return nf_ivar_def(f, nt_ref(nt, n, "value"), ivn, mi, depth);
   case NK_MultiWriteNode: {
     int ln = 0; const int *l = nt_arr(nt, n, "lefts", &ln);
+    if (vp_first_exit(nt, nt_ref(nt, n, "value"), f->rj) >= 0) return 0;
     for (int i = 0; i < ln; i++) {
       const char *wn = nt_kind(nt, l[i]) == NK_InstanceVariableTargetNode ? nt_str(nt, l[i], "name") : NULL;
       if (wn && sp_streq(wn, ivn)) return 1;
@@ -286,7 +306,13 @@ static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth) {
   case NK_BeginNode: {
     int en = nt_ref(nt, n, "ensure_clause");
     if (en >= 0 && nf_ivar_def_list(f, nt_ref(nt, en, "statements"), ivn, mi, depth)) return 1;
-    if (nt_ref(nt, n, "rescue_clause") >= 0) return 0;
+    /* (a rescued error may come before the body's write: each clause writes it too, or raises) */
+    for (int r = nt_ref(nt, n, "rescue_clause"); r >= 0; r = nt_ref(nt, r, "subsequent")) {
+      int xn = 0; const int *xs = nt_arr(nt, r, "exceptions", &xn);
+      for (int i = 0; i < xn; i++) if (vp_first_exit(nt, xs[i], f->rj) >= 0) return 0;
+      int rs = nt_ref(nt, r, "statements");
+      if (!nf_raises(f, rs) && !nf_ivar_def_list(f, rs, ivn, mi, depth)) return 0;
+    }
     return nf_ivar_def_list(f, nt_ref(nt, n, "statements"), ivn, mi, depth);
   }
   case NK_IfNode: case NK_UnlessNode: {
@@ -294,16 +320,18 @@ static int nf_ivar_def(NF *f, int n, const char *ivn, int mi, int depth) {
     int st = nt_ref(nt, n, "statements");
     int els = nt_ref(nt, n, nt_kind(nt, n) == NK_IfNode ? "subsequent" : "else_clause");
     if (st < 0 || els < 0) return 0;
-    return (nf_raises(c, st) || nf_ivar_def_list(f, st, ivn, mi, depth)) &&
-           (nf_raises(c, els) || nf_ivar_def(f, els, ivn, mi, depth));
+    return (nf_raises(f, st) || nf_ivar_def_list(f, st, ivn, mi, depth)) &&
+           (nf_raises(f, els) || nf_ivar_def(f, els, ivn, mi, depth));
   }
   case NK_CaseNode: {
     int els = nt_ref(nt, n, "else_clause");
-    if (els < 0 || !(nf_raises(c, nt_ref(nt, els, "statements")) || nf_ivar_def(f, els, ivn, mi, depth))) return 0;
+    if (els < 0 || !(nf_raises(f, nt_ref(nt, els, "statements")) || nf_ivar_def(f, els, ivn, mi, depth))) return 0;
     int wn = 0; const int *w = nt_arr(nt, n, "conditions", &wn);
     for (int i = 0; i < wn; i++) {
+      int cn = 0; const int *cs = nt_arr(nt, w[i], "conditions", &cn);
+      for (int j = 0; j < cn; j++) if (vp_first_exit(nt, cs[j], f->rj) >= 0) return 0;
       int ws = nt_ref(nt, w[i], "statements");
-      if (!nf_raises(c, ws) && !nf_ivar_def_list(f, ws, ivn, mi, depth)) return 0;
+      if (!nf_raises(f, ws) && !nf_ivar_def_list(f, ws, ivn, mi, depth)) return 0;
     }
     return 1;
   }
@@ -339,6 +367,15 @@ static int nf_init_sets(NF *f, int k, const char *ivn) {
   for (int i = 0; i < n; i++)
     if (f->c->scopes[ms[i]].body < 0 || !nf_ivar_def_list(f, f->c->scopes[ms[i]].body, ivn, ms[i], 0)) return 0;
   return n > 0;
+}
+
+/* See analyze_internal.h. */
+int new_sets_ivar(Compiler *c, int k, const char *ivn) {
+  NF f;
+  memset(&f, 0, sizeof f);
+  f.c = c; f.nt = c->nt; f.rj = elab_return_jumps(c); f.leaf = k;
+  int mi = call_target(c, -1, k, "initialize", 0, NULL);
+  return mi >= 0 && c->scopes[mi].body >= 0 && nf_ivar_def_list(&f, c->scopes[mi].body, ivn, mi, 0);
 }
 
 /* A write of ivar `ivn` into an instance of class k may store nil: a write
@@ -785,6 +822,9 @@ static int nf_local_guarded(NF *f, int rd, const char *nm, const LocalVar *lv) {
               break;
             }
           }
+          /* (a write of nm here runs after what a statement further out proves: no walk past it) */
+          for (int i = at - 1; i >= 0; i--)
+            if (nt_kind(nt, b[i]) == NK_LocalVariableWriteNode && nt_str(nt, b[i], "name") && sp_streq(nt_str(nt, b[i], "name"), nm)) return 0;
         }
       }
     }
@@ -834,6 +874,31 @@ static int nf_method_value(NF *f, int mi, int owner, int dispatch, const char *n
       if (nf_class_reaches(c, s->class_id, owner)) r = nf_or(r, nf_slot_why(f, &s->ret_obj_may_nil));
     }
   return r;
+}
+
+static int nf_reader_cmp(const void *a, const void *b) {
+  const NFReader *x = a, *y = b;
+  int r = strcmp(x->name, y->name);
+  return r ? r : x->cls - y->cls;
+}
+/* the value of attr reader `name` on a boxed receiver: the ivar of each class
+   that declares one */
+static int nf_boxed_reader(NF *f, const char *name) {
+  int lo = 0, hi = f->nrdname;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (strcmp(f->rdname[mid].name, name) < 0) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo >= f->nrdname || !sp_streq(f->rdname[lo].name, name)) return NFW_NONE;
+  const NFIvar *e = nf_ivar_slot(f, NF_BOXED_READER, name);
+  if (e->val_round == f->round) return e->val;
+  int why = NFW_NONE;
+  for (int j = lo; j < f->nrdname && nf_open(why) && sp_streq(f->rdname[j].name, name); j++)
+    why = nf_or(why, nf_ivar(f, f->rdname[j].cls, ivar_name_of(name)));
+  NFIvar *w = nf_ivar_slot(f, NF_BOXED_READER, name);
+  w->val = (unsigned char)why; w->val_round = f->round;
+  return why;
 }
 
 /* the receiver's class an element read misses on (Array, Hash) */
@@ -953,6 +1018,14 @@ static int nf_call(NF *f, int v) {
       ivn = ivar_name_of(nm);
       return nf_ivar(f, cls, ivn);
     }
+  }
+  /* on a boxed value: the ivar of each class that has the reader (an Array's or a Hash's call raises for
+     the nil itself, so its test is worth its time only beside a NilClass method; a String's raises too,
+     and beside one its slot would not hold nil's answer of another type) */
+  TyKind vt = comp_ntype(c, v);
+  if (r >= 0 && rt == TY_POLY && an == 0 && (ty_is_object(vt) || (f->nil_methods && (ty_is_array(vt) || ty_is_hash(vt))))) {
+    int why = nf_boxed_reader(f, nm);
+    if (why != NFW_NONE) return why;
   }
   int blk = nt_ref(nt, v, "block");
   /* `then` with a literal block answers its block's value,
@@ -2306,6 +2379,20 @@ void an_nil_facts(Compiler *c) {
     if (c->scopes[k].name && !c->scopes[k].is_cmethod && c->scopes[k].class_id >= 0) f.byname[f.nbyname++] = k;
   nf_sort_c = c;
   qsort(f.byname, (size_t)f.nbyname, sizeof *f.byname, nf_byname_cmp);
+  int nrd = 0;
+  for (int k = 0; k < c->nclasses; k++) nrd += c->classes[k].nreaders;
+  f.rdname = sp_xmalloc(sizeof *f.rdname * ((size_t)nrd + 1));
+  for (int k = 0; k < c->nclasses; k++)
+    for (int j = 0; j < c->classes[k].nreaders; j++) {
+      /* (one its superclass has too is in that class's walk) */
+      int up = c->classes[k].parent;
+      if (up >= 0 && up < c->nclasses && comp_is_reader(&c->classes[up], c->classes[k].readers[j])) continue;
+      f.rdname[f.nrdname++] = (NFReader){ c->classes[k].readers[j], k };
+    }
+  qsort(f.rdname, (size_t)f.nrdname, sizeof *f.rdname, nf_reader_cmp);
+  int nilk = comp_core_class(c, CORE_NILCLASS);
+  for (int k = 1; nilk >= 0 && k < c->nscopes && !f.nil_methods; k++)
+    f.nil_methods = c->scopes[k].class_id == nilk && !c->scopes[k].is_cmethod && c->scopes[k].def_node >= 0;
   /* the class tree, downwards */
   int nedges = 0;
   for (int k = 0; k < c->nclasses; k++) nedges += 1 + c->classes[k].nincluded_mods;
@@ -2474,7 +2561,7 @@ void an_nil_facts(Compiler *c) {
   for (int k = 0; k < f.sg_cap; k++) free(f.sg[k].guarded);
   free(f.ememo);
   free(f.par); free(f.stmt_pos); free(f.def_mi); free(f.iv); anh_free(&f.dyn); free(f.rg); free(f.sg);
-  free(f.pl_mi); free(f.pl_owner); free(f.pl_disp); free(f.yield_nil); free(f.byname);
+  free(f.pl_mi); free(f.pl_owner); free(f.pl_disp); free(f.yield_nil); free(f.byname); free(f.rdname);
   free(f.kid_head); free(f.kid_next); free(f.kid_to); free(f.dfs); free(f.seen); free(f.mod);
 }
 

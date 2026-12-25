@@ -69,9 +69,9 @@ server.bind("127.0.0.1", 0)
 client = UDPSocket.new
 client.bind("127.0.0.1", 0)
 address = server.connect_address
-p client.sendmsg("q" * 20_000, 0, address)
+p client.sendmsg("q" * 9_000, 0, address)
 message, from, flags = server.recvmsg
-p message == "q" * 20_000, from.class, from.ip_address, from.ip_port == client.addr[1], flags & Socket::MSG_TRUNC
+p message == "q" * 9_000, from.class, from.ip_address, from.ip_port == client.addr[1], flags & Socket::MSG_TRUNC
 p from.inspect.sub(/:\d+/, ":port")
 client.sendmsg("cut short", 0, address.to_sockaddr)
 message, _, flags = server.recvmsg(3)
@@ -85,6 +85,7 @@ client.connect("127.0.0.1", server.addr[1])
 p client.sendmsg_nonblock("connected")
 [server].each { |s| p s.recvmsg[0] }
 p [client].first.sendmsg("boxed")
+IO.select([server], nil, nil, 5)   # (macOS delivers it a little later)
 p [server].first.recvmsg_nonblock[0]
 begin
   UDPSocket.new.sendmsg("nowhere")

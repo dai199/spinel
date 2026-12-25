@@ -366,7 +366,7 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
     Scope *es = comp_scope_of(c, id);
     if (es && es->class_id >= 0) cid = es->class_id;
   }
-  int candidate = -1;
+  int candidate = -1, cell = 0;
   for (int s = an_scopes_named_first(c, RESPOND_TO_MISSING_NAME); s >= 0;
        s = an_scopes_named_next(c, RESPOND_TO_MISSING_NAME, s)) {
     const Scope *sc = &c->scopes[s];
@@ -385,8 +385,17 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
     if (m.at == ELAB_YES && m.d) continue;
     if (m.at == ELAB_NO && !rtm_holders_live(c, sc->class_id, elab_point_of(c, at))) continue;
     if (m.at != ELAB_UNKNOWN || m.win != ELAB_YES) return 0;
-    if (held || (c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci == 0)) continue;
-    if (m.n == ELAB_SPAN_ANY && (rtm_body_versions_only(c, sc->class_id) || elab_method_late(c, RESPOND_TO_MISSING_NAME))) continue;
+    /* (an object's own, or an extend's copy on an object, which answers Kernel's false where the extend has not run:
+       the copy's guard, codegen) */
+    if (held || c->classes[sc->class_id].is_singleton_of) continue;
+    if (m.n == ELAB_SPAN_ANY && rtm_body_versions_only(c, sc->class_id)) continue;
+    int late = m.n == ELAB_SPAN_ANY && elab_method_late(c, RESPOND_TO_MISSING_NAME);
+    /* (one def whose place on the chain the record cannot order, in a module first opened under a condition, say: its
+       cell tells whether it has run, below) */
+    /* (not where an object's extend put the def in its singleton class: the module's cell does not tell whether the
+       extend ran) */
+    int by_extend = c->classes[sc->class_id].is_singleton_of && sc->origin_module_ci > 0;
+    if (late || (m.n == ELAB_SPAN_ANY && cid >= 0 && !by_extend)) { cell |= late ? 2 : 1; continue; }
     if (m.n < 1 || m.n > 8) return 0;
     for (int i = 0; i < m.n; i++) if (!out[i]) {
       /* (none made yet: the late entry's else arm is Kernel's false, elab_method_late) */
@@ -397,6 +406,9 @@ static int rtm_live_at(Compiler *c, int id, int *hook, int *guard) {
       *guard = 1;
     }
   }
+  /* (the cell, also of a def the record puts before the call; where all are late ones, only if there is one) */
+  if (cell && (candidate < 0 || cid < 0)) { if (cell & 1) return 0; }
+  else if (cell) *guard = cell & 1 ? 2 : 3;
   /* (Exception's own respond_to_missing? returns false: with no def an
      exception may reach, respond_to? is the method table's answer) */
   if (*guard) *hook = candidate;
@@ -580,6 +592,54 @@ static int rtm_user_respond_to_runs(Compiler *c, int id) {
     if ((j == k || is_descendant(c, j, k)) && call_target(c, id, j, RESPOND_TO_NAME, CT_METHODS, NULL) >= 0) return 1;
   return 0;
 }
+/* `a&.respond_to?(x)`: call id becomes `(t = a; t.nil? ? nil : t.respond_to?(x))`, and the call of the other arm,
+   which the rewrite below takes, is returned. */
+static int rtm_under_defined(const NodeTable *nt, int id) {
+  NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
+    int v = nt_ref(nt, d, "value");
+    if (v >= 0 && nt_paren_single(nt, v) == id) return 1;
+  }
+  return 0;
+}
+static int rtm_split_safe_nav(Compiler *c, int id) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int base = nt->count, wr = -1, recv = nt_ref(nt, id, "receiver");
+  char t[64];
+  snprintf(t, sizeof t, "__rtm_q%s", comp_node_tag(c, id));
+  int temp = rtm_hold(c, nt, id, recv, t, &wr);
+  if (temp < 0) return -1;
+  int call = nt_clone_subtree(nt, id);
+  nt_set_safe_nav(nt, call, 0);
+  nt_node_set_ref(nt, call, "receiver", rtm_read(c, nt, id, recv, t, temp));
+  /* (nil.equal?(t): the receiver's own nil? is not run) */
+  int arg = rtm_read(c, nt, id, recv, t, temp);
+  int q = ast_call_args(nt, nt_new_node(nt, "NilNode"), "equal?", &arg, 1);
+  nt_mark_builtin_call(nt, q);
+  int nil = nt_new_node(nt, "NilNode");
+  int ys = nt_new_node(nt, "StatementsNode"), ns = nt_new_node(nt, "StatementsNode");
+  int el = nt_new_node(nt, "ElseNode"), iff = nt_new_node(nt, "IfNode");
+  nt_node_set_arr(nt, ys, "body", &nil, 1);
+  nt_node_set_arr(nt, ns, "body", &call, 1);
+  nt_node_set_ref(nt, el, "statements", ns);
+  nt_node_set_ref(nt, iff, "predicate", q);
+  nt_node_set_ref(nt, iff, "statements", ys);
+  nt_node_set_ref(nt, iff, "subsequent", el);
+  int stm[2], sn = 0;
+  if (wr >= 0) stm[sn++] = wr;
+  stm[sn++] = iff;
+  int body = ast_stmts(nt, stm, sn);
+  long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_grow_node_arrays(c);
+  for (int j = base; j < nt->count; j++) {
+    c->nscope[j] = c->nscope[id];
+    c->node_cbody[j] = c->node_cbody[id];
+    if (!nt_int(nt, j, "node_line", 0)) nt_node_set_int(nt, j, "node_line", line);
+    if (!nt_int(nt, j, "node_file", 0)) nt_node_set_int(nt, j, "node_file", file);
+  }
+  return call;
+}
 int desugar_respond_to_missing(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   /* (a program's own respond_to?, by def, alias or define_method, answers
@@ -596,8 +656,10 @@ int desugar_respond_to_missing(Compiler *c) {
     int id = calls[q];
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *nm = nt_str(nt, id, "name");
+    /* (a send's arm too, `k.__send__(name, :m, true)`, made after the program's own calls were rewritten: it keeps
+       the marks the dispatch finds it by, sd_reset_keeping_arm) */
     if (!nm || !sp_streq(nm, "respond_to?") || nt_int(nt, id, "rtm_or", 0) ||
-        nt_int(nt, id, "dyn_arm", 0) || nt_safe_nav(nt, id) || nt_ref(nt, id, "block") >= 0) continue;
+        nt_ref(nt, id, "block") >= 0) continue;
     if (own_rto && rtm_user_respond_to_runs(c, id)) continue;
     int argc; const int *argv = nt_call_args(nt, id, &argc);
     if (argc < 1 || argc > 2 || !argv) continue;
@@ -612,11 +674,17 @@ int desugar_respond_to_missing(Compiler *c) {
         !(rtm_live_at(c, id, &hook, &guard) || rtm_class_own(c, id, &hook, &guard) || rtm_class_value(c, id))) continue;
     if (argc == 2 && (nt_kind(nt, argv[1]) == NK_SplatNode || nt_kind(nt, argv[1]) == NK_BlockArgumentNode)) continue;
     char cell[32];
-    int version = hook >= 0 ? cplan_hook_definition_cell(c, id, hook, cell) : 0;
-    if (guard && !version) continue;
+    int version = hook >= 0 ? cplan_hook_definition_cell(c, id, hook, guard >= 2, cell) : 0;
+    if (guard && guard != 3 && !version) continue;
     char sbuf[256];
     if (sym && strlen(sym) >= sizeof sbuf) continue;
     snprintf(sbuf, sizeof sbuf, "%s", sym ? sym : "");   /* copy before realloc */
+    if (nt_safe_nav(nt, id)) {
+      if (rtm_under_defined(nt, id)) continue;   /* (defined? reads the call as written) */
+      id = rtm_split_safe_nav(c, id);
+      if (id < 0) continue;
+      argv = nt_call_args(nt, id, &argc);
+    }
     int recv = nt_ref(nt, id, "receiver"), a1 = argc == 2 ? argv[1] : -1, a0 = argv[0];
     char tr[64], ti[64], tn[64];
     snprintf(tr, sizeof tr, "__rtm_r%s", comp_node_tag(c, id));
@@ -704,7 +772,7 @@ int desugar_respond_to_missing(Compiler *c) {
     stm[ns++] = whole;
     int body = ast_stmts(nt, stm, ns);
     long long line = nt_int(nt, id, "node_line", 0), file = nt_int(nt, id, "node_file", 0);
-    nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+    sd_reset_keeping_arm(nt, id, "ParenthesesNode", 1);
     nt_node_set_ref(nt, id, "body", body);
     if (!computed) comp_sym_intern(c, sbuf);
     comp_grow_node_arrays(c);

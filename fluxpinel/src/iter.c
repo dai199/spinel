@@ -389,17 +389,38 @@ static int fx_blockless_name(const char *name) {
   return FX_IS("partition") || FX_IS("group_by") || FX_IS("transform_keys") || FX_IS("transform_values");
 }
 
+/* The other calls with no block that enum_for stands for: those that change
+   an Array or a Hash, and those that can stop early (*sized is 0, as their
+   Enumerator has no size). */
+static int fx_blockless_other(sp_RbVal r, const char *name, int *sized) {
+  int any = fx_is_array(r) || fx_is_hash(r) || fx_is_range(r);
+  *sized = 1;
+  if (FX_IS("min_by") || FX_IS("max_by") || FX_IS("minmax_by")) return any;
+  if (FX_IS("select!") || FX_IS("filter!") || FX_IS("reject!") || FX_IS("keep_if") || FX_IS("delete_if"))
+    return fx_is_array(r) || fx_is_hash(r);
+  if (FX_IS("sort_by!") || FX_IS("map!") || FX_IS("collect!")) return fx_is_array(r);
+  if (FX_IS("transform_values!") || FX_IS("transform_keys!")) return fx_is_hash(r);
+  *sized = 0;
+  if (FX_IS("find_index") || FX_IS("take_while") || FX_IS("drop_while")) return any;
+  return FX_IS("rindex") && fx_is_array(r);
+}
+
 static int fx_blockless(sp_RbVal r, const char *name, sp_RbVal *out) {
   int own = FX_IS("transform_keys") || FX_IS("transform_values");
-  if (!fx_blockless_name(name) || (own ? !fx_is_hash(r) : !fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r)))
+  int sized = 1, other = fx_blockless_other(r, name, &sized);
+  if (!other) sized = 1;
+  if (!other &&
+      (!fx_blockless_name(name) || (own ? !fx_is_hash(r) : !fx_is_array(r) && !fx_is_hash(r) && !fx_is_range(r))))
     return 0;
   if (fx_is_range(r) && ((const sp_Range *)r.v.p)->nobeg) return 0;
   /* (an Enumerator of enum_for passes by an each of the program, and Enumerable's size calls size) */
-  if (fx_find_hook(r, "each") || (!own && fx_find_hook(r, "size"))) return 0;
+  /* (the methods of Array and Hash themselves read no each) */
+  int direct = other && !strstr(name, "min") && !strstr(name, "max") && (fx_is_array(r) || sized);
+  if (!direct && (fx_find_hook(r, "each") || (!own && fx_find_hook(r, "size")))) return 0;
   SP_GC_ROOT_RBVAL(r);
   sp_RbVal sym = sp_box_sym(sp_sym_intern(name));
   *out = fx_to_enum(r, 1, &sym);
-  fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  if (sized) fx_recv_size_attach((sp_Enumerator *)out->v.p);
   return 1;
 }
 
@@ -1533,7 +1554,8 @@ static sp_RbVal fx_enum_walk_step(void *ctx, int argc, sp_RbVal *argv) {
     return fx_cblock_stop(w->self);
   }
   default: {
-    int eq = w->user ? sp_poly_truthy(fx_y1(w->user, v)) : sp_poly_truthy(fx_send(v, "==", 1, &w->arg));
+    int eq = w->user ? sp_poly_truthy(fx_y1(w->user, v))
+                     : (v.tag == SP_TAG_CLASS && sp_poly_equal(v, w->arg)) || sp_poly_truthy(fx_send(v, "==", 1, &w->arg));
     if (L.ctl != FX_CTL_NONE) return sp_box_nil();
     if (!eq) { w->index++; return sp_box_nil(); }
     w->hit = 1;
@@ -1602,6 +1624,18 @@ static int fx_enum_blockless_enumerator(const char *name, int argc) {
   for (int i = 0; names[i]; i++) if (!strcmp(name, names[i])) return 1;
   return 0;
 }
+/* min_by and the like with no block: an Enumerator over r, which runs no each
+   before a block is there. min_by and its kin have the size of r. */
+static int fx_enum_over(sp_RbVal r, const char *name, sp_RbVal *out) {
+  const int by = FX_IS("min_by") || FX_IS("max_by") || FX_IS("minmax_by");
+  if (!by && !FX_IS("find_index") && !FX_IS("take_while") && !FX_IS("drop_while")) return 0;
+  SP_GC_ROOT_RBVAL(r);
+  sp_RbVal call = sp_box_sym(sp_sym_intern(name));
+  *out = fx_to_enum(r, 1, &call);
+  if (by && sp_poly_truthy(fx_respond_to(r, sp_box_sym(sp_sym_intern("size")), sp_box_bool(1))))
+    fx_recv_size_attach((sp_Enumerator *)out->v.p);
+  return 1;
+}
 static int fx_enum_core(sp_RbVal r, const char *name, int argc, sp_RbVal *argv, const FxBlock *blk,
                         sp_RbVal *out) {
   return fx_enum_core_of(r, name, argc, argv, blk, out, 0);
@@ -1616,7 +1650,8 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
   const FxClass *rk = r.tag == SP_TAG_CLASS ? fx_class_value(r) : NULL;
   if (rk && rk->cls_id < FX_CLS_BASE) return 0;
   if (bound ? FX_IS("each") || !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))
-            : (!rk && !fx_is_fx_object(r)) || FX_IS("each") || !fx_builtin_module_name(r, name)) return 0;
+            : (!rk && !fx_is_fx_object(r)) || FX_IS("each") || !fx_builtin_module_name(r, name) ||
+                !fx_builtin_module_has(fx_builtin("Enumerable"), sp_sym_intern(name))) return 0;   /* (Comparable's <) */
   /* a method of Kernel (class, inspect, ...) is not one of Enumerable;
      select is both, and Enumerable comes first in the ancestors */
   if (!bound && fx_object_method_name(name) && !FX_IS("select")) return 0;
@@ -1664,6 +1699,7 @@ static int fx_enum_core_of(sp_RbVal r, const char *name, int argc, sp_RbVal *arg
       }
     }
   }
+  if (!blk && !bound && argc == 0 && fx_enum_over(r, name, out)) return 1;
   if (fx_enum_streams(name, argc, blk) && fx_enum_helpers_builtin() &&
       fx_prelude_enum_call(r, name, argc, argv, blk, out))
     return 1;
@@ -2389,7 +2425,7 @@ static int fx_params_arity(const pm_parameters_node_t *ps, int lambda) {
   if (!ps) return 0;
   int req = (int)(ps->requireds.size + ps->posts.size);
   int rest = ps->rest && PM_NODE_TYPE_P(ps->rest, PM_REST_PARAMETER_NODE);
-  int reqkw = 0, optkw = ps->keyword_rest != NULL;
+  int reqkw = 0, optkw = ps->keyword_rest && !PM_NODE_TYPE_P(ps->keyword_rest, PM_NO_KEYWORDS_PARAMETER_NODE);
   for (size_t i = 0; i < ps->keywords.size; i++) {
     if (PM_NODE_TYPE_P(ps->keywords.nodes[i], PM_REQUIRED_KEYWORD_PARAMETER_NODE)) reqkw = 1;
     else optkw = 1;
@@ -2426,6 +2462,8 @@ static sp_RbVal fx_curry_proc(sp_RbVal fn, sp_PolyArray *args, sp_int arity, int
 }
 
 static sp_RbVal fx_curry_step(void *ctx, int argc, sp_RbVal *argv) {
+  L.kwhash = NULL;   /* (keywords are a last positional Hash here) */
+  fx_flagged_kw = NULL;
   FxCurry *c = (FxCurry *)ctx;
   SP_GC_ROOT(c);
   sp_PolyArray *a = sp_PolyArray_dup(c->args);
@@ -2449,6 +2487,7 @@ static void fx_compose_scan(void *p) {
 static sp_RbVal fx_compose_step(void *ctx, int argc, sp_RbVal *argv) {
   FxCompose *c = (FxCompose *)ctx;
   SP_GC_ROOT(c);
+  fx_flagged_kw = NULL;
   sp_RbVal v = fx_send(c->first, "call", argc, argv);
   SP_GC_ROOT_RBVAL(v);
   return fx_send(c->second, "call", 1, &v);
@@ -2632,6 +2671,15 @@ static int fx_method_value_new(sp_RbVal r, sp_RbVal name, int public_only, sp_Rb
 
 static const FxClass *fx_method_value_owner(const FxMethodValue *mv);
 
+/* Whether CRuby has an initialize of k or of a superclass that the lookup does not know. */
+static int fx_init_below(const FxClass *k) {
+  static const char *const names[] = { "Random", "ClosedQueueError", "Process::Tms", NULL };
+  for (; k; k = k->super)
+    for (int i = 0; names[i]; i++)
+      if (!strcmp(k->name, names[i])) return 1;
+  return 0;
+}
+
 /* A Method of recv, or an UnboundMethod of the class or module k. */
 static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym name, const FxClass *k, int unbound) {
   SP_GC_ROOT_RBVAL(recv);
@@ -2647,6 +2695,7 @@ static sp_RbVal fx_method_value_make(sp_RbVal recv, const FxMethod *m, sp_sym na
   mv->klass = k;
   mv->sing = 0;
   mv->waiter_pid = 0;
+  mv->own_init = !m && !strcmp(mv->bm.name, "initialize") && fx_init_below(unbound ? k : fx_class_of(recv));
   mv->bowner = NULL;
   /* a builtin method keeps the owner that it had when the value was made:
      a module that the class includes later does not take it over */
@@ -2926,6 +2975,7 @@ static int fx_mv_builtin_core(const FxMethodValue *mv, const FxClass *ok, const 
 }
 
 static sp_RbVal fx_method_value_call(const FxMethodValue *mv, int argc, sp_RbVal *argv, const FxBlock *blk) {
+  fx_flagged_kw = NULL;   /* (as in CRuby, kept keywords do not go through a Method) */
   if (mv->m) return fx_invoke_at(mv->m, mv->at, mv->recv, argc, argv, blk);
   const char *mn = sp_sym_to_s(mv->name);
   /* respond_to_missing? of Kernel, false for each receiver: a call by name
@@ -3082,12 +3132,19 @@ static int fx_method_value_builtin_arity(const FxMethodValue *mv) {
   if (!strcmp(m && m->builtin != FX_NO_SYM ? sp_sym_to_s(m->builtin) : m ? sp_sym_to_s(m->name) : mn,
               "respond_to_missing?"))
     return 2;
+  if (m && m->builtin != FX_NO_SYM) mn = sp_sym_to_s(m->builtin);   /* (an alias has that of its method) */
   /* (the #pid of a Process.detach waiter takes no argument) */
   if (!strcmp(mn, "pid") && (mv->bm.unbound ? mv->waiter_pid : fx_is_waiter_thread(mv->recv))) return 0;
   /* (a class method of a builtin class: by the class and its superclasses) */
   if (!mv->bm.unbound && mv->recv.tag == SP_TAG_CLASS)
     for (const FxClass *k = fx_class_value(mv->recv); k; k = k->super)
       if (fx_builtin_arity(k->name, mn, 1, &a)) return a;
+  if (own && !own->attached && !strcmp(mn, "initialize")) {
+    static const struct { const char *cls; int arity; } rows[] = {
+      { "BasicObject", 0 }, { "Module", 0 }, { "Thread::Mutex", 0 }, { "Thread::ConditionVariable", 0 }, { "Thread::SizedQueue", 1 } };
+    for (size_t i = 0; !mv->own_init && i < sizeof rows / sizeof *rows; i++)
+      if (!strcmp(own->name, rows[i].cls)) return rows[i].arity;
+  }
   if (own && own->attached) return fx_builtin_arity(own->attached->name, mn, 1, &a) ? a : -1;
   if (own && fx_builtin_arity(own->name, mn, 0, &a)) return a;
   if (mv->bm.unbound) return -1;
@@ -3308,7 +3365,10 @@ static sp_RbVal fx_method_value_params(const FxMethodValue *mv) {
     fx_param_push(a, "key", 0, "category");
     return sp_box_poly_array(a);
   }
-  fx_param_push(a, m && m->kind == FX_M_WRITER ? "req" : "rest", 0, NULL);
+  /* a method in C with a fixed count has that many with no name */
+  const int n = !m || m->kind == FX_M_BUILTIN ? fx_method_value_builtin_arity(mv) : -1;
+  for (int i = 0; i < n; i++) fx_param_push(a, "req", 0, NULL);
+  if (n < 0) fx_param_push(a, m && m->kind == FX_M_WRITER ? "req" : "rest", 0, NULL);
   return sp_box_poly_array(a);
 }
 
@@ -3442,6 +3502,7 @@ static int fx_method_value_core(sp_RbVal r, const char *name, int argc, sp_RbVal
     *out = fx_method_value_make(sp_box_nil(), mv->m, mv->name, fx_method_value_owner(mv), 1);
     FxMethodValue *um = (FxMethodValue *)out->v.p;
     um->sing = mv->sing;
+    um->own_init = mv->own_init;
     um->waiter_pid = !mv->m && !strcmp(sp_sym_to_s(mv->name), "pid") && fx_is_waiter_thread(mv->recv);
     return 1;
   }

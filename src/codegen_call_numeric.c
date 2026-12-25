@@ -126,9 +126,7 @@ int emit_round_precision_bind(Compiler *c, int node, int temp, Buf *b) {
   TyKind t = repr_as_ty(c, node);
   int is_float = t == TY_FLOAT, boxed = !is_float && (t == TY_NIL || repr_of(c, node).kind == RK_BOXED);
   if (boxed) {
-    buf_printf(b, "sp_RbVal _t%d = ", temp);
-    emit_boxed(c, node, b);
-    buf_printf(b, "; SP_GC_ROOT_RBVAL(_t%d); ", temp);
+    emit_root_boxed_node(c, node, temp, " ", b);
     return 2;
   }
   buf_printf(b, "%s _t%d = ", is_float ? "sp_float" : "sp_int", temp);
@@ -234,7 +232,7 @@ int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b) {
         buf_printf(b, "sp_int_aref_poly((%s), ", r); emit_boxed(c, argv[0], b); buf_puts(b, ")");
       } else {
         buf_printf(b, "sp_int_bit((%s), ", r);
-        if (ar.as_ty == TY_FLOAT || ar.kind == RK_BOXED) {
+        if (ar.as_ty == TY_FLOAT || ar.kind == RK_BOXED || node_num_own_to_int(c, argv[0])) {
           buf_puts(b, "sp_poly_bit_index_arg("); emit_boxed(c, argv[0], b); buf_puts(b, ")");
         } else emit_to_int_expr(c, argv[0], b);
         buf_puts(b, ")");
@@ -243,8 +241,15 @@ int emit_op_int_aref(Compiler *c, const BopCtx *x, Buf *b) {
     return 1;
   }
   if (argc == 2) {
-    buf_printf(b, "sp_int_bit_range((%s), ", r); emit_to_int_expr(c, argv[0], b);
-    buf_puts(b, ", "); emit_to_int_expr(c, argv[1], b); buf_puts(b, ")");
+    buf_printf(b, "sp_int_bit_range((%s)", r);
+    for (int k = 0; k < 2; k++) {
+      int own = node_may_own_to_int(c, argv[k]);
+      buf_puts(b, own ? ", sp_poly_bit_index_arg(" : ", ");
+      if (own) emit_boxed(c, argv[k], b);
+      else emit_to_int_expr(c, argv[k], b);
+      if (own) buf_puts(b, ")");
+    }
+    buf_puts(b, ")");
     return 1;
   }
   return 0;
@@ -388,6 +393,24 @@ int emit_op_int_modulo(Compiler *c, const BopCtx *x, Buf *b) {
   return 1;
 }
 
+/* An Integer's remainder or ceildiv by a divisor held boxed (a send by a
+   run-time name shares one with its other arms): an Integer divides in C,
+   any other value through the boxed method, which coerces it or raises
+   CRuby's TypeError. That answer can be no Integer (13.remainder(2.5) is
+   0.5), which the call's Integer slot cannot hold: NotImplementedError. */
+static void emit_int_boxed_divisor(Compiler *c, const char *r, int arg, const char *ifn, const char *pfn,
+                                   const char *mname, Buf *b) {
+  int tr = ++g_tmp, tv = ++g_tmp, tq = ++g_tmp;
+  buf_printf(b, "({ sp_int _t%d = %s; sp_RbVal _t%d = ", tr, r, tv);
+  emit_boxed(c, arg, b);
+  buf_printf(b, "; sp_int _t%d; if (_t%d.tag == SP_TAG_INT) _t%d = %s(_t%d, _t%d.v.i); else { "
+                "SP_GC_ROOT_RBVAL(_t%d); sp_RbVal _q%d = %s(sp_box_int(_t%d), _t%d); "
+                "if (_q%d.tag != SP_TAG_INT) sp_raise_cls(\"NotImplementedError\", "
+                "\"spinel: Integer#%s answering other than an Integer where an Integer is compiled\"); "
+                "_t%d = _q%d.v.i; } _t%d; })",
+             tq, tv, tq, ifn, tr, tv, tv, tq, pfn, tr, tv, tq, mname, tq, tq, tq);
+}
+
 int emit_op_int_remainder(Compiler *c, const BopCtx *x, Buf *b) {
   if (!x->rtext) return 0;
   int argc = 0;
@@ -403,6 +426,8 @@ int emit_op_int_remainder(Compiler *c, const BopCtx *x, Buf *b) {
                tb, r, tb, r, tb);
   } else if (a0 == TY_RATIONAL) {
     buf_printf(b, "sp_int_rat_rem(%s, ", r); emit_expr(c, argv[0], b); buf_puts(b, ")");
+  } else if (repr_of(c, argv[0]).kind == RK_BOXED) {
+    emit_int_boxed_divisor(c, r, argv[0], "sp_iremainder", "sp_poly_remainder", "remainder", b);
   } else {
     buf_printf(b, "sp_iremainder(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
   }
@@ -547,7 +572,7 @@ int emit_op_int_bits(Compiler *c, const BopCtx *x, Buf *b) {
       buf_printf(b, "(((%s) & sp_bigint_to_int(", r); emit_expr(c, argv[0], b);
       buf_printf(b, ")) %s 0)", mode == 1 ? "!=" : "==");
     }
-  } else if (repr_of(c, argv[0]).kind == RK_BOXED) {
+  } else if (repr_of(c, argv[0]).kind == RK_BOXED || node_num_own_to_int(c, argv[0])) {
     buf_printf(b, "sp_int_bits_test_arg(%s, ", r); emit_boxed(c, argv[0], b);
     buf_printf(b, ", %d)", mode);
   } else if (mode == 0) {
@@ -569,6 +594,8 @@ int emit_op_int_ceildiv(Compiler *c, const BopCtx *x, Buf *b) {
   const char *r = x->rtext;
   if (repr_as_ty(c, argv[0]) == TY_FLOAT) {
     buf_printf(b, "((sp_int)ceil((sp_float)(%s) / (", r); emit_expr(c, argv[0], b); buf_puts(b, ")))");
+  } else if (repr_of(c, argv[0]).kind == RK_BOXED) {
+    emit_int_boxed_divisor(c, r, argv[0], "sp_ceildiv", "sp_poly_int_ceildiv", "ceildiv", b);
   } else {
     buf_printf(b, "sp_ceildiv(%s, ", r); emit_int_expr(c, argv[0], b); buf_puts(b, ")");
   }
@@ -1333,6 +1360,13 @@ int emit_call_bigint_arms(Compiler *c, int id, Buf *b, const NodeTable *nt, cons
       break;
     }
     case BG_BITS: {
+      if (node_may_own_to_int(c, argv[0])) {
+        int tv = ++g_tmp;
+        buf_printf(b, "({ sp_RbVal _t%d = sp_box_bigint(%s); SP_GC_ROOT_RBVAL(_t%d); sp_poly_int_bits_test(_t%d, ", tv, r, tv, tv);
+        emit_boxed(c, argv[0], b);
+        buf_printf(b, ", %d); })", !arm->a ? 0 : arm->a[0] == '!' ? 1 : 2);
+        break;
+      }
       int tr = ++g_tmp, t = ++g_tmp;
       buf_printf(b, "({ sp_Bigint *_t%d = %s; SP_GC_ROOT(_t%d); sp_Bigint *_t%d = ", tr, r, tr, t);
       emit_bigint_operand(c, argv[0], b);
