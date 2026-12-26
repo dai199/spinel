@@ -497,6 +497,8 @@ int class_ivar_pin_holds(Compiler *c, ClassInfo *ci, const char *name, TyKind vt
   int form = seed_form_gives_way(ci->ivar_types[iv], vt);
   if (!form && !seed_box_gives_way(ci->ivar_types[iv], vt) && !ivar_int_pin_box_gives_way(c, ci->ivar_types[iv], vt)) return 1;
   if (!form && !c->an.seed_box_settled) { ci->ivar_box_held = 1; return 1; }
+  fprintf(stderr, "UNPIN %s %s seed %d write %d round %d%s\n", ci->name, name, (int)ci->ivar_types[iv], (int)vt, g_infer_round,
+          ivar_int_pin_box_gives_way(c, ci->ivar_types[iv], vt) ? " BIG" : "");
   class_unpin_ivar(ci, name);
   ivar_set_type(ci, iv, TY_UNKNOWN);
   return 0;
