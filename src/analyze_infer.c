@@ -8041,26 +8041,26 @@ int an_program_makes_bigint(Compiler *c) {
    a send reaches (Compiler.reach_passes). openssl.rb compares with 2**64 in setters few programs call. Asked where the
    types have settled, and anew where the reachability differs, as an_program_names_name_error is. */
 int an_run_code_makes_bigint(Compiler *c) {
-  if (!c->reach_passes) return an_program_makes_bigint(c);
-  static const Compiler *rb_c; static int rb_at = -1, rb_round = -1, rb; static unsigned rb_print;
-  unsigned print = an_reach_print(c);
-  if (rb_c == c && rb_at == c->reach_passes && rb_round == g_infer_round && rb_print == print) return rb;
-  rb_c = c; rb_at = c->reach_passes; rb_round = g_infer_round; rb_print = print;
-  const NodeTable *nt = c->nt;
+  static int seen[8000], sh; const NodeTable *nt = c->nt;
   static const NodeKind kinds[] = { NK_IntegerNode, NK_CallNode };
-  rb = 0;
-  for (int k = 0; k < 2 && !rb; k++) {
-    int n = 0;
-    const int *ids = nt_nodes_of_kind(nt, kinds[k], &n);
-    for (int i = 0; i < n && !rb; i++) {
+  for (int k = 0; k < 2; k++) {
+    int n = 0; const int *ids = nt_nodes_of_kind(nt, kinds[k], &n);
+    for (int i = 0; i < n; i++) {
       if (k ? comp_ntype(c, ids[i]) != TY_BIGINT : nt_str(nt, ids[i], "bigval") == NULL) continue;
+      int o = 0; for (int q = 0; q < sh; q++) o |= seen[q] == ids[i];
+      if (o || sh >= 8000) continue;
+      seen[sh++] = ids[i];
       int si = ids[i] < c->node_cap ? c->nscope[ids[i]] : 0;
       const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
-      if (sc && sc->def_node >= 0 && sc->name && !scope_written(c, sc)) continue;
-      rb = 1;
+      const char *w = "top";
+      if (sc && sc->def_node >= 0 && sc->name) {
+        const char *un = comp_scope_user_name(sc); if (!un) un = sc->name;
+        w = an_calls_named_first(c, sc->name) >= 0 || an_calls_named_first(c, un) >= 0 ? "called" : elab_name_spelled(c, un, -1, 1) ? "spelled" : "UNNAMED";
+      }
+      fprintf(stderr, "RUNBIG %s %s in %s#%s\n", w, k ? nt_str(nt, ids[i], "name") : nt_str(nt, ids[i], "bigval"), sc && sc->class_id >= 0 ? c->classes[sc->class_id].name : "-", sc && sc->name ? sc->name : "-");
     }
   }
-  return rb;
+  return 0;
 }
 /* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
    holds, itself (an_program_makes_bigint): the answer is boxed */
