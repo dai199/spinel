@@ -8057,6 +8057,8 @@ int an_run_code_makes_bigint(Compiler *c) {
       int si = ids[i] < c->node_cap ? c->nscope[ids[i]] : 0;
       const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
       if (sc && sc->def_node >= 0 && sc->name && !scope_written(c, sc)) continue;
+      { static int sh; static int seen[4000]; int o = 0; for (int q = 0; q < sh && q < 4000; q++) o |= seen[q] == ids[i];
+        if (!o && sh < 4000) { seen[sh++] = ids[i]; fprintf(stderr, "RUNBIG round %d %s in %s#%s\n", g_infer_round, k ? nt_str(nt, ids[i], "name") : nt_str(nt, ids[i], "bigval"), sc && sc->class_id >= 0 ? c->classes[sc->class_id].name : "-", sc && sc->name ? sc->name : "-"); } continue; }
       rb = 1;
     }
   }
