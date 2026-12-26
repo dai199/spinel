@@ -478,7 +478,7 @@ static int seed_int_box_gives_way(TyKind seed, TyKind val) {
    raised "wrong argument type Integer (expected Integer)". Elsewhere the pin
    keeps the word slot, which is what the annotation is for. */
 static int ivar_int_pin_box_gives_way(Compiler *c, TyKind seed, TyKind val) {
-  return seed_int_box_gives_way(seed, val) && !g_promote_mode && an_program_makes_bigint(c);
+  (void)c; (void)seed; (void)val; return 0;
 }
 
 /* Does ivar `name`'s pin hold against a write of `vt`? One that gives way
