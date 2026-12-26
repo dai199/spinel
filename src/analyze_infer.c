@@ -7982,6 +7982,13 @@ int an_program_makes_bigint(Compiler *c) {
   for (int i = 0; !mb && i < n; i++) mb = nt_str(nt, ids[i], "bigval") != NULL;
   ids = nt_nodes_of_kind(nt, NK_CallNode, &n);
   for (int i = 0; !mb && i < n; i++) mb = comp_ntype(c, ids[i]) == TY_BIGINT;
+  { static int shown; int k = 0, m = 0; const int *q = nt_nodes_of_kind(nt, NK_CallNode, &m);
+    if (mb && shown < 6) { shown++;
+      for (int i = 0; i < m && k < 12; i++) if (comp_ntype(c, q[i]) == TY_BIGINT) { k++; Scope *sc = comp_scope_of(c, q[i]);
+        fprintf(stderr, "BIGMAKER round %d call .%s line %d in %s#%s\n", g_infer_round, nt_str(nt, q[i], "name") ? nt_str(nt, q[i], "name") : "?", (int)nt_int(nt, q[i], "line", 0), sc && sc->class_id >= 0 ? c->classes[sc->class_id].name : "-", sc && sc->name ? sc->name : "-"); }
+      q = nt_nodes_of_kind(nt, NK_IntegerNode, &m);
+      for (int i = 0; i < m && k < 20; i++) if (nt_str(nt, q[i], "bigval")) { k++; Scope *sc = comp_scope_of(c, q[i]); fprintf(stderr, "BIGMAKER literal %s in %s#%s\n", nt_str(nt, q[i], "bigval"), sc && sc->class_id >= 0 ? c->classes[sc->class_id].name : "-", sc && sc->name ? sc->name : "-"); }
+    } }
   return mb;
 }
 /* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
