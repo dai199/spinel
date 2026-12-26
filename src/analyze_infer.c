@@ -8037,6 +8037,31 @@ int an_program_makes_bigint(Compiler *c) {
   for (int i = 0; !mb && i < n; i++) mb = comp_ntype(c, ids[i]) == TY_BIGINT;
   return mb;
 }
+/* The same, of the code the program may run: a method no call reaches makes none, once reachability counts the methods
+   a send reaches (Compiler.reach_passes). openssl.rb compares with 2**64 in setters few programs call. Asked where the
+   types have settled, and anew where the reachability differs, as an_program_names_name_error is. */
+int an_run_code_makes_bigint(Compiler *c) {
+  if (!c->reach_passes) return an_program_makes_bigint(c);
+  static const Compiler *rb_c; static int rb_at = -1, rb_round = -1, rb; static unsigned rb_print;
+  unsigned print = an_reach_print(c);
+  if (rb_c == c && rb_at == c->reach_passes && rb_round == g_infer_round && rb_print == print) return rb;
+  rb_c = c; rb_at = c->reach_passes; rb_round = g_infer_round; rb_print = print;
+  const NodeTable *nt = c->nt;
+  static const NodeKind kinds[] = { NK_IntegerNode, NK_CallNode };
+  rb = 0;
+  for (int k = 0; k < 2 && !rb; k++) {
+    int n = 0;
+    const int *ids = nt_nodes_of_kind(nt, kinds[k], &n);
+    for (int i = 0; i < n && !rb; i++) {
+      if (k ? comp_ntype(c, ids[i]) != TY_BIGINT : nt_str(nt, ids[i], "bigval") == NULL) continue;
+      int si = ids[i] < c->node_cap ? c->nscope[ids[i]] : 0;
+      const Scope *sc = si > 0 && si < c->nscopes ? &c->scopes[si] : NULL;
+      if (sc && sc->def_node >= 0 && sc->name && !scope_written(c, sc)) continue;
+      rb = 1;
+    }
+  }
+  return rb;
+}
 /* A boxed receiver's to_i or to_int in the default mode answers a Bignum it
    holds, itself (an_program_makes_bigint): the answer is boxed */
 static int an_poly_to_i_may_big(Compiler *c, int recv, const char *name, int argc) {
