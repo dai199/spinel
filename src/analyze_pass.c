@@ -20280,6 +20280,14 @@ static int bp_holder_out_of_sight(Compiler *c, int holder) {
    running a Proc (`f.call(a)`, `f[a]`, `f.yield(a)` on a Proc, a curried one or a boxed value that may be a Proc) hands in the
    parameter's place are the general Array where they are built, as the arrays any path inference does not
    follow are. Which Proc a call runs is not followed: every such call hands it. */
+/* Is node v a literal that is no Array and holds none? */
+static int is_no_array_literal(const NodeTable *nt, int v) {
+  switch (nt_kind(nt, v)) {
+    case NK_IntegerNode: case NK_FloatNode: case NK_SymbolNode: case NK_StringNode:
+    case NK_NilNode: case NK_TrueNode: case NK_FalseNode: return 1;
+    default: return 0;
+  }
+}
 static int widen_unseen_proc_call_args(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth) {
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes), pos[8], np = 0, ch = 0;
@@ -20295,9 +20303,12 @@ static int widen_unseen_proc_call_args(Compiler *c, Scope *sc, const char *nm, T
     for (int u = an_calls_named_first(c, runs[q]); u >= 0; u = an_calls_named_next(u)) {
       int r = nt_ref(nt, u, "receiver");
       if (r < 0 || !sp_streq(nt_str(nt, u, "name"), runs[q])) continue;
+      /* (the receiver is not asked first: most calls of `[]` hand a literal key or index, which no store widens) */
+      int ac = 0, may = 0; const int *av = nt_call_args(nt, u, &ac);
+      for (int i = 0; i < np && !may; i++) may = pos[i] < ac && !is_no_array_literal(nt, av[pos[i]]);
+      if (!may) continue;
       TyKind rt = infer_type(c, r);
       if (rt != TY_PROC && rt != TY_CURRY && (rt != TY_POLY || !cls_fact_may_hold_builtin(c, r, CORE_PROC))) continue;
-      int ac = 0; const int *av = nt_call_args(nt, u, &ac);
       for (int i = 0; i < np; i++) {
         int splat = 0;
         for (int k = 0; k <= pos[i] && k < ac; k++) splat |= nt_kind(nt, av[k]) == NK_SplatNode;
