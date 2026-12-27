@@ -15786,6 +15786,7 @@ static void proc_param_syms_intern(Compiler *c, int id);
 static int psb_may_be_symbol(Compiler *c, int node);
 static void sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
 static int an_program_symbol_in_value(Compiler *c);
+static void jl_print(Compiler *c, int id, int ex);
 static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blind = nt_str(nt, id, "send_blind") != NULL;   /* (a send's: it reaches a private to_proc) */
@@ -15800,6 +15801,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
      its own, and a send of no name the program knows is refused) */
   /* (nor where the class facts hold no Symbol: they follow a call to the methods its receiver has, the search below to
      every method of the name, `JSON.load`'s `proc = nil` from `pages.load(rel, :after)`) */
+  jl_print(c, id, ex);
   if (!cls_fact_may_hold_builtin(c, ex, CORE_SYMBOL)) return 0;
   int may_sym = psb_may_be_symbol(c, ex);
   if (!may_sym) return 0;
@@ -52289,6 +52291,11 @@ static int psb_may_be_symbol(Compiler *c, int node) {
   int r = syms.dyn ? 1 : syms.n > 0 || syms.op ? 2 : 0;
   psb_syms_free(&syms);
   return r;
+}
+static void jl_print(Compiler *c, int id, int ex) {
+  const NodeTable *nt = c->nt;
+  if (getenv("SP_JL")) { PsbSyms y; psb_syms_init(&y); psb_collect(c, ex, 0, &y, 0); Scope *js = comp_scope_of(c, id);
+    fprintf(stderr, "JL %s line %lld expr %s fact_symbol %d n %d op %d dyn %d first %s rule %d\n", js && js->name ? js->name : "?", nt_int(nt, id, "node_line", 0), nt_str(nt, ex, "name") ? nt_str(nt, ex, "name") : nt_type(nt, ex), cls_fact_may_hold_builtin(c, ex, CORE_SYMBOL), y.n, y.op, y.dyn, y.n ? y.v[0] : "-", an_program_symbol_in_value(c)); psb_syms_free(&y); }
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {
