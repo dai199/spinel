@@ -52095,6 +52095,8 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (et == TY_UNKNOWN && ek == NK_CallNode && psb_runtime_named_send(nt, ex)) et = TY_POLY;
     if (et != TY_POLY &&
         (et != TY_SYMBOL || ek == NK_LocalVariableReadNode || ek == NK_SymbolNode)) continue;
+    /* (the class facts follow a value further than the search below: no Symbol among them, none to convert) */
+    if (et == TY_POLY && !cls_fact_may_hold_builtin(c, ex, CORE_SYMBOL)) continue;
     PsbSyms syms;
     psb_syms_init(&syms);
     syms.wide = 1;
@@ -52114,8 +52116,8 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     /* a Symbol from nowhere this reads is still a Symbol: named by a local,
        desugar_symbol_var_block_arg sends it */
     if (syms.n == 0 && !syms.dyn && et != TY_SYMBOL) { psb_syms_free(&syms); continue; }
-    if (getenv("SP_PSB")) fprintf(stderr, "PSB %s:%lld kind %d expr %s et %d n %d op %d dyn %d widened %d fact_sym %d round-nodes %d\n",
-      nt_str(nt, id, "name") ? nt_str(nt, id, "name") : "?", nt_int(nt, id, "node_line", 0), (int)ek, nt_str(nt, ex, "name") ? nt_str(nt, ex, "name") : "?", (int)et, syms.n, syms.op, syms.dyn, syms.widened,
+    if (getenv("SP_PSB")) fprintf(stderr, "PSB %s:%lld kind %d expr %s et %d n %d dyn %d widened %d fact_sym %d round-nodes %d\n",
+      nt_str(nt, id, "name") ? nt_str(nt, id, "name") : "?", nt_int(nt, id, "node_line", 0), (int)ek, nt_str(nt, ex, "name") ? nt_str(nt, ex, "name") : "?", (int)et, syms.n, syms.dyn, syms.widened,
       cls_fact_may_hold_builtin(c, ex, CORE_SYMBOL), nt->count);
     Scope *sc = comp_scope_of(c, id);
     if (!sc) { psb_syms_free(&syms); continue; }
