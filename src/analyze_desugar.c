@@ -22277,11 +22277,11 @@ static int dsend_spells_method(Compiler *c) {
       int a = par[id], call = a >= 0 && nt_kind(nt, a) == NK_ArgumentsNode ? par[a] : -1, n = 0;
       const int *av = call >= 0 && nt_kind(nt, call) == NK_CallNode ? nt_call_args(nt, call, &n) : NULL;
       const char *cn = av ? nt_str(nt, call, "name") : NULL;
-      if (!cn || n < 1 || av[0] != id) return 1;
+      if (!cn || n < 1 || av[0] != id) { if (getenv("SP_DSM")) fprintf(stderr, "DSM other: node %d line %lld file %lld parent %s call %s\n", id, nt_int(nt, id, "node_line", 0), nt_int(nt, id, "node_file", -1), a >= 0 ? nt_type(nt, a) : "-", cn ? cn : "-"); return 1; }
       if (is_send_family(cn)) continue;
       int r = nt_ref(nt, call, "receiver"), key = 0;
       for (int i = 0; keyed[i] && !key; i++) key = sp_streq(cn, keyed[i]);
-      if (!key || r < 0 || !ty_is_hash(infer_type(c, r)) || (hc >= 0 && call_target(c, call, hc, cn, 0, NULL) >= 0)) return 1;
+      if (!key || r < 0 || !ty_is_hash(infer_type(c, r)) || (hc >= 0 && call_target(c, call, hc, cn, 0, NULL) >= 0)) { if (getenv("SP_DSM")) fprintf(stderr, "DSM key: %s line %lld recv type %s\n", cn, nt_int(nt, id, "node_line", 0), r >= 0 ? ty_name(infer_type(c, r)) : "-"); return 1; }
     }
   return 0;
 }
