@@ -5685,6 +5685,7 @@ static int cf_spells_method_maker(CF *f) {
    map! and fill. A name with no row that a container may answer (a method of a reopened Array, an alias of concat)
    keeps all of those. */
 static void cf_any_fills(CF *f, int v, int recv_el, const char *nm, const int *argv, int argc, int blk) {
+  if (1) return;
   const NodeTable *nt = f->nt;
   static const TyKind fams[] = { BOP_ANY_ARRAY, BOP_ANY_HASH, BOP_ANY_RECV };
   if (!f->directed || recv_el < 0) return;
