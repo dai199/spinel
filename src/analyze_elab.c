@@ -1530,7 +1530,11 @@ static LoadRecord *elab_fresh(Compiler *c) {
     }
     int dirty = r->hold_dirty;
     r->hold_dirty = 0;
-    if (!lr_points_extend(c, r, dirty)) elab_points_walk(c, 0);
+    double iv0 = inv_now(); int ivn = r->n;
+    const char *why = !r->at ? "map:first" : nt->elab_touched ? "map:full,touched" : nt->elab_adopted ? "map:full,adopted" : nt->nstr_swaps > 0 || !r->built_str_clean ? "map:full,renamed" : "map:full,other";
+    if (!lr_points_extend(c, r, dirty)) { elab_points_walk(c, 0); inv_note(why, inv_now() - iv0, nt->count - ivn); }
+    else inv_note("map:extended", inv_now() - iv0, nt->count - ivn);
+    if (0) {}
     else if (r->check) {
       /* (SPINEL_ELAB_CHECK: the build the extension stands for, compared) */
       int n = r->n;
@@ -21444,6 +21448,7 @@ static void lr_region_classes(Compiler *c) {
 static void lr_run_points(Compiler *c) {
   LoadRecord *r = elab_fresh(c);
   if (lr_runs_ready(c, r)) return;
+  double iv0 = inv_now();
   if (r->ext_building) { fprintf(stderr, "spinel: internal error: the run points are read while they are built\n"); abort(); }
   r->next = 0;   /* (the extents of the last run points are of statements that moved) */
   free(r->cread); r->cread = NULL; r->ncread = 0; r->creach = -1; r->exit_load = -1;   /* (before any read: lr_const_reads and lr_const_reached, whose -1 means not asked yet, build them again) */
@@ -21499,6 +21504,7 @@ static void lr_run_points(Compiler *c) {
   r->runs_of = r->plan_depth ? 1 : r->builds;
   r->runs_ncls = c->nclasses;
   r->runs_hgen = r->hgen;
+  inv_note(r->plan_depth ? "runpoints:in-frame" : "runpoints", inv_now() - iv0, 0);
 }
 
 /* The statement of region 0 that code of statement e (of any region) starts

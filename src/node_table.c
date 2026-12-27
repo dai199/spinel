@@ -914,9 +914,20 @@ void nt_parents_moved(NodeTable *nt, int parent, int old, int with) {
 
 void nt_track_origins(NodeTable *nt) { nt->orig_lo = nt->count > 0 ? nt->count : 1; }
 
+#include <time.h>
+const char *g_inv_pass;
+static struct { const char *what, *pass; long c, n; double ms; } inv[4096]; static int ninv;
+static void inv_print(void) { for (int i = 0; i < ninv; i++) fprintf(stderr, "INV %s %s count=%ld ms=%.0f n=%ld\n", inv[i].what, inv[i].pass ? inv[i].pass : "-", inv[i].c, inv[i].ms, inv[i].n); }
+double inv_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
+void inv_note(const char *what, double ms, long n) {
+  int i = 0;
+  while (i < ninv && !(inv[i].what == what && inv[i].pass == g_inv_pass)) i++;
+  if (i == ninv) { if (ninv == 4096) return; if (!ninv) atexit(inv_print); inv[ninv].what = what; inv[ninv++].pass = g_inv_pass; }
+  inv[i].c++; inv[i].ms += ms; inv[i].n += n;
+}
 const char *nt_set_pass(NodeTable *nt, const char *pass) {
   const char *was = nt->pass;
-  nt->pass = pass;
+  nt->pass = pass; g_inv_pass = pass;
   return was;
 }
 

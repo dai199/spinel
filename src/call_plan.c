@@ -6822,7 +6822,7 @@ static unsigned ver_chain_hash(const char *name, int rcls, int sg) {
 }
 static struct VerChain *ver_chain_sync(Compiler *c) {
   struct VerChain *m = c->ver_chain;
-  if (m && !elab_stamp_same(m->stamp, elab_stamp(c))) { ver_chain_free(c); m = NULL; }
+  if (m && !elab_stamp_same(m->stamp, elab_stamp(c))) { inv_note("ver_chain_drop", 0, m->names.n); ver_chain_free(c); m = NULL; }
   if (!m) {
     c->ver_chain = m = sp_xcalloc(1, sizeof *m);
     m->stamp = elab_stamp(c);
@@ -37430,6 +37430,7 @@ static int ver_cells_put(Compiler *c) {
   return nm;
 }
 void ver_memo_drop(Compiler *c) {
+  inv_note("ver_memo_drop", 0, c->ver_memo_n);
   c->ver_memo_gen++;
   /* (and the user calls' plans and poly arms, which bind those versions
      and entries; the arms handed out stay kept with the Compiler) */

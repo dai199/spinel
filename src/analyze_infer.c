@@ -327,15 +327,19 @@ static inline unsigned long imemo_owner_ver(int key) {
   return imemo_owner_ver_cold(key);
 }
 /* does node id's kept answer still stand? */
+static long g_hold[10]; static void hold_print(void) {
+  static const char *const w[] = { "stands", "own type edits", "program-wide", "a scope", "a class", "class structure", "scope list", "node edits", "a name group", "more" };
+  for (int i = 0; i < 10; i++) if (g_hold[i]) fprintf(stderr, "HOLD %s: %ld\n", w[i], g_hold[i]); }
+static int hold(int k) { static int on; if (!on) { on = 1; atexit(hold_print); } g_hold[k]++; return k == 0; }
 static int imemo_deps_hold(int id) {
   const ImemoDeps *d = &g_imemo_deps[id];
-  if (d->n < 0) return comp_ty_edits <= d->at;
+  if (d->n < 0) return hold(comp_ty_edits <= d->at ? 0 : 1);
   /* (a probe that took a call's block off and put it back moved the program's version, a transient move: an answer
      from before it stands again after it, but not inside it, and one made inside it is kept for no later tree) */
-  if ((g_nt_probe_depth > 0 ? comp_global_ver : g_cver.global_real_ver) > d->at) return 0;
+  if ((g_nt_probe_depth > 0 ? comp_global_ver : g_cver.global_real_ver) > d->at) return hold(2);
   for (int i = 0; i < d->n; i++)
-    if (imemo_owner_ver(d->dep[i]) > d->at) return 0;
-  return 1;
+    if (imemo_owner_ver(d->dep[i]) > d->at) { int k = d->dep[i]; return hold(k >= 0 && k < comp_scope_ver_cap ? 3 : k == -1 ? 2 : k == IMEMO_KEY_STRUCT ? 5 : k == IMEMO_KEY_SCOPES ? 6 : k == IMEMO_KEY_EDITS ? 7 : k < -1 ? 4 : 8); }
+  return hold(0);
 }
 int imemo_owners_stand(const int *dep, int n, unsigned long at) {
   if (n < 0) return comp_ty_edits <= at;

@@ -826,6 +826,7 @@ int nt_origin(const NodeTable *nt, int id, char *how, int *a, unsigned *pass, in
    a caller that follows the chain bounds its steps. */
 int nt_clone_source(const NodeTable *nt, int id);
 void nt_track_origins(NodeTable *nt);   /* from the nodes appended next on */
+extern const char *g_inv_pass; double inv_now(void); void inv_note(const char *what, double ms, long n);
 const char *nt_set_pass(NodeTable *nt, const char *pass);   /* the one before */
 void nt_subtree_blank(NodeTable *nt, int id);   /* every node of the subtree a NilNode */
 void nt_swap_nodes(NodeTable *nt, int a, int b);

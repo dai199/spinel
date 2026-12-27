@@ -103,7 +103,9 @@ static inline unsigned long comp_settled_ty_edits(void) { return comp_ty_edits -
 #define comp_vis_gen           (g_cver.vis_gen)
 #define comp_instantiated_gen  (g_cver.instantiated_gen)
 static inline void comp_touch_note(int key) { if (comp_touch_log) comp_touch_log[comp_ty_edits & (COMP_TOUCH_LOG_CAP - 1)] = key; }
+void inv_note(const char *what, double ms, long n);
 static inline void comp_touch_global_r(int why) {
+  inv_note(g_cver.transient ? "program-wide touch (transient)" : "program-wide touch", 0, 0);
   (void)why; comp_global_moves++; comp_owner_moves++; comp_global_ver = ++comp_ty_edits; comp_touch_note(-1);
   if (!g_cver.transient) g_cver.global_real_ver = comp_global_ver;
 }
