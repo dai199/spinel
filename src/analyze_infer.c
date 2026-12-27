@@ -18561,6 +18561,26 @@ __attribute__((noinline)) static void infer_recv_chain(Compiler *c, int id) {
   free(links);
 }
 
+extern unsigned long *inv_sv[4]; extern int inv_svn;
+#include <x86intrin.h>
+static struct { unsigned long n, same; unsigned long long cy, cy_same; } fi[6][16]; static unsigned long long fi_child[8192], fi_total;
+static void fi_print(void) {
+  static const char *const w[] = { "first time", "overflow", "program-wide", "own scope only", "another scope", "other owner" };
+  fprintf(stderr, "FI total %llu\n", fi_total);
+  for (int i = 0; i < 6; i++) for (int k = 0; k < 16; k++) if (fi[i][k].n) fprintf(stderr, "FI %s | kinds %s%s%s%s | n %lu same %lu | Mcycles %llu same %llu\n", w[i], k & 1 ? "other " : "", k & 2 ? "local " : "", k & 4 ? "return " : "", k & 8 ? "node " : "", fi[i][k].n, fi[i][k].same, fi[i][k].cy / 1000000, fi[i][k].cy_same / 1000000);
+}
+static int fi_cause(int id, int *kinds) {
+  const ImemoDeps *d = &g_imemo_deps[id]; *kinds = 0;
+  if (d->n < 0) return 1;
+  if (g_cver.global_real_ver > d->at || (g_nt_probe_depth > 0 && comp_global_ver > d->at)) return 2;
+  int own = 0, foreign = 0, other = 0;
+  for (int i = 0; i < d->n; i++) if (imemo_owner_ver(d->dep[i]) > d->at) {
+    int key = d->dep[i];
+    if (key >= 0 && key < inv_svn) { for (int k = 0; k < 4; k++) if (inv_sv[k][key] > d->at) *kinds |= 1 << k; if (i == 0) own = 1; else foreign = 1; }
+    else other = 1;
+  }
+  return other ? 5 : foreign ? 4 : own ? 3 : 5;
+}
 TyKind infer_type(Compiler *c, int id) {
   if (id < 0 || id >= c->nt->count) return TY_UNKNOWN;
   /* The face re-inference (infer_call's last resort, and codegen's re-entry)
@@ -18656,7 +18676,7 @@ TyKind infer_type(Compiler *c, int id) {
      per asker, exponential in the chain's length (#4467) */
   int memo_ok = infer_memo_usable();
   if (g_imemo_rec_n >= IMEMO_REC_MAX) g_imemo_rec[IMEMO_REC_MAX - 1].n = -1;
-  int kept = 0;
+  int kept = 0, fi_w = 0, fi_k = 0; TyKind fi_old = TY_UNKNOWN;
   TyKind kept_t = TY_UNKNOWN;
   ImemoDeps kept_d = { 0, 0, {0} };
   if (memo_ok && id < g_imemo_cap) {
@@ -18680,6 +18700,7 @@ TyKind infer_type(Compiler *c, int id) {
       }
       kept = 1; kept_t = g_imemo_val[id]; kept_d = g_imemo_deps[id];
     }
+    else if (st) { fi_w = fi_cause(id, &fi_k); fi_old = g_imemo_val[id]; }
   }
   /* the record of this inference: what it reads, noted by the lookups */
   unsigned long at0 = comp_ty_edits;
@@ -18697,7 +18718,12 @@ TyKind infer_type(Compiler *c, int id) {
 #ifdef SP_EMIT_TRACE
   emit_trace_ask(c, id, 't', g_infer_round, NULL);
 #endif
+  static int fi_on; if (!fi_on) { fi_on = 1; atexit(fi_print); }
+  int fi_d = g_infer_depth < 8190 ? g_infer_depth : 8190; fi_child[fi_d + 1] = 0;
+  unsigned long long fi_t0 = __rdtsc();
   TyKind t = infer_uncached(c, id);
+  unsigned long long fi_dt = __rdtsc() - fi_t0, fi_ex = fi_dt > fi_child[fi_d + 1] ? fi_dt - fi_child[fi_d + 1] : 0; fi_child[fi_d] += fi_dt; fi_total += fi_ex;
+  if (memo_ok) { fi[fi_w][fi_k].n++; fi[fi_w][fi_k].cy += fi_ex; if (fi_w && fi_old == t) { fi[fi_w][fi_k].same++; fi[fi_w][fi_k].cy_same += fi_ex; } }
   g_infer_depth--;
   ImemoRec rec = { -1, {0} };
   if (rec_i >= 0) {

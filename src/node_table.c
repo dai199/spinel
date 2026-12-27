@@ -3253,3 +3253,12 @@ static NtWalkAction nt_param_binds_cb(const NodeTable *nt, int id, int depth, vo
 int nt_param_binds(const NodeTable *nt, int id, const char *name) {
   return nt_walk_preorder(nt, id, nt_param_binds_cb, (void *)name);
 }
+
+#include <stdlib.h>
+#include <string.h>
+int g_tk; unsigned long *inv_sv[4]; int inv_svn;   /* the last edit of each scope by kind: other, a local, a return, a node */
+void inv_scope(int idx, unsigned long at) {
+  if (idx < 0) return;
+  if (idx >= inv_svn) { int n = idx * 2 + 1024; for (int k = 0; k < 4; k++) { inv_sv[k] = realloc(inv_sv[k], sizeof(unsigned long) * (size_t)n); memset(inv_sv[k] + inv_svn, 0, sizeof(unsigned long) * (size_t)(n - inv_svn)); } inv_svn = n; }
+  inv_sv[g_tk][idx] = at;
+}

@@ -109,9 +109,11 @@ static inline void comp_touch_global_r(int why) {
   if (!g_cver.transient) g_cver.global_real_ver = comp_global_ver;
 }
 static inline void comp_touch_global(void) { comp_touch_global_r(0); }
+extern int g_tk; void inv_scope(int idx, unsigned long at);
 static inline void comp_touch_scope(int idx) {
   if (idx >= 0 && idx < comp_scope_ver_cap) { comp_owner_moves++; comp_scope_ver[idx] = ++comp_ty_edits; comp_touch_note(idx); if (comp_touch_count) comp_touch_count[idx]++; }
   else comp_touch_global();
+  inv_scope(idx, comp_ty_edits); g_tk = 0;
 }
 static inline void comp_touch_class(int idx) {
   if (idx >= 0 && idx < comp_class_ver_cap) { comp_owner_moves++; comp_class_ver[idx] = ++comp_ty_edits; comp_touch_note(-(idx + 2)); }
@@ -555,7 +557,7 @@ static inline TyKind lv_set_storage_type(LocalVar *lv, TyKind t) {
     *(TyKind *)&lv->type = t;
     if (comp_lv_touch_count && lv->owner >= 0 && lv->owner < comp_scope_ver_cap) comp_lv_touch_count[lv->owner]++;
     if (lv->owner < 0) comp_slot_global_moves++;
-    comp_touch_scope(lv->owner);
+    g_tk = 1; comp_touch_scope(lv->owner);
   }
   return t;
 }
@@ -567,7 +569,7 @@ static inline int lv_set_proc_ret(LocalVar *lv, int t) {
     *(int *)&lv->proc_ret = t;
     if (comp_lv_touch_count && lv->owner >= 0 && lv->owner < comp_scope_ver_cap) comp_lv_touch_count[lv->owner]++;
     if (lv->owner < 0) comp_slot_global_moves++;
-    comp_touch_scope(lv->owner);
+    g_tk = 1; comp_touch_scope(lv->owner);
   }
   return t;
 }
@@ -978,23 +980,23 @@ static inline int scope_of_accessor(const Scope *s) {
 }
 
 static inline TyKind scope_set_ret(Scope *s, TyKind t) {
-  if (s->ret != t) { *(TyKind *)&s->ret = t; comp_touch_scope(s->idx); }
+  if (s->ret != t) { *(TyKind *)&s->ret = t; g_tk = 2; comp_touch_scope(s->idx); }
   return t;
 }
 static inline TyKind scope_set_ret_noblock(Scope *s, TyKind t) {
-  if (s->ret_noblock != t) { *(TyKind *)&s->ret_noblock = t; comp_touch_scope(s->idx); }
+  if (s->ret_noblock != t) { *(TyKind *)&s->ret_noblock = t; g_tk = 2; comp_touch_scope(s->idx); }
   return t;
 }
 static inline int scope_set_ret_pin_guard(Scope *s, int t) {
-  if (s->ret_pin_guard != t) { *(int *)&s->ret_pin_guard = t; comp_touch_scope(s->idx); }
+  if (s->ret_pin_guard != t) { *(int *)&s->ret_pin_guard = t; g_tk = 2; comp_touch_scope(s->idx); }
   return t;
 }
 static inline int scope_set_ret_proc_ret(Scope *s, int t) {
-  if (s->ret_proc_ret != t) { *(int *)&s->ret_proc_ret = t; comp_touch_scope(s->idx); }
+  if (s->ret_proc_ret != t) { *(int *)&s->ret_proc_ret = t; g_tk = 2; comp_touch_scope(s->idx); }
   return t;
 }
 static inline int scope_set_blk_ret(Scope *s, int t) {
-  if (s->blk_ret != t) { *(int *)&s->blk_ret = t; comp_touch_scope(s->idx); }
+  if (s->blk_ret != t) { *(int *)&s->blk_ret = t; g_tk = 2; comp_touch_scope(s->idx); }
   return t;
 }
 
@@ -4020,7 +4022,7 @@ extern int (*sp_yield_site_type_hook)(const Compiler *c, int id, TyKind *out);
 
 /* A node's type: see comp_ty_edits. The node's slots belong to its scope. */
 static inline void comp_touch_node(Compiler *c, int id) {
-  comp_touch_scope(id >= 0 && id < c->node_cap && c->nscope ? c->nscope[id] : -1);
+  g_tk = 3; comp_touch_scope(id >= 0 && id < c->node_cap && c->nscope ? c->nscope[id] : -1);
 }
 /* The owner of a slot picked through a pointer (compiler.c): an ivar's or a
    class variable's class, a local's scope, the program (-1) for a global or
