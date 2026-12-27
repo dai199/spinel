@@ -4024,6 +4024,20 @@ int unsup_message(Compiler *c, int id, const char *what, int self_ci, char *msg,
                      recv >= 0 ? (int)repr_as_ty(c, recv) : -1, ac);
     if (ac > 0 && av && n > 0 && (size_t)n < cap)
       snprintf(msg + n, cap - (size_t)n, " arg0ty%d", (int)repr_as_ty(c, av[0]));
+    { /* DEBUG ONLY */
+      const Scope *dsc = comp_scope_of(c, id);
+      size_t m = strlen(msg);
+      if (m < cap) snprintf(msg + m, cap - m, " [in %s#%s def@%d", dsc && dsc->class_id >= 0 ? class_ruby_name(c, dsc->class_id) : "-",
+                            dsc && dsc->name ? dsc->name : "(top)", dsc && dsc->def_node >= 0 ? (int)nt_int(c->nt, dsc->def_node, "node_line", 0) : -1);
+      const int *dpar = nt_parents((NodeTable *)c->nt);
+      for (int q = dpar[id], k = 0; q >= 0 && k < 14; q = dpar[q], k++) {
+        m = strlen(msg);
+        const char *qn = nt_str(c->nt, q, "name");
+        if (m < cap) snprintf(msg + m, cap - m, " < %s%s%s@%d", nt_type(c->nt, q), qn ? ":" : "", qn ? qn : "", (int)nt_int(c->nt, q, "node_line", 0));
+      }
+      m = strlen(msg);
+      if (m < cap) snprintf(msg + m, cap - m, "]");
+    }
   }
   /* The parser's stand-in for a Prism node kind it has no case for: the kind
      it carries and where it was written are what the user can act on, and
