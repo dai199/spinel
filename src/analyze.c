@@ -15798,6 +15798,9 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex, int **parentp) {
   if (ek != NK_LocalVariableReadNode && an_program_symbol_in_value(c)) return 0;
   /* (only a value a Symbol can reach: a Yielder's or a Method's to_proc is
      its own, and a send of no name the program knows is refused) */
+  /* (nor where the class facts hold no Symbol: they follow a call to the methods its receiver has, the search below to
+     every method of the name, `JSON.load`'s `proc = nil` from `pages.load(rel, :after)`) */
+  if (!cls_fact_may_hold_builtin(c, ex, CORE_SYMBOL)) return 0;
   int may_sym = psb_may_be_symbol(c, ex);
   if (!may_sym) return 0;
   Scope *sc = comp_scope_of(c, id);
