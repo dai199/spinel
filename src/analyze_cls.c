@@ -5186,10 +5186,9 @@ static void cf_call_any_at(CF *f, int v, const char *nm, const int *argv, int ar
   if (blk >= 0 && nt_kind(f->nt, blk) == NK_BlockNode) {
     int r = nt_kind(f->nt, v) == NK_CallNode ? nt_ref(f->nt, v, "receiver") : -1, src = f->dynarg;
     int gives = cf_block_given(nm);
-    if (f->directed && r >= 0 && !gives) src = -1;
-    else if (f->directed && r >= 0) {
+    if (f->directed && r >= 0) {
       src = cf_entry(f, -(v + 2), "#cb");
-      if (gives == 2) cf_flow(f, r, src);
+      (void)gives; cf_flow(f, r, src);
       cf_load(f, r, src);
       for (int a = 0; a < argc; a++) {
         NodeKind k = nt_kind(f->nt, argv[a]);
