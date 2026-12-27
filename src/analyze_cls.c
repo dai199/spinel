@@ -875,8 +875,7 @@ static void cf_drain(CF *f) {
           int o = f->pts[src][j];
           if (o < 64 && (dmask & (1ULL << o))) continue;
           /* (both are in order: most of what a hub sends on, dst has) */
-          while (at < f->npts[dst] && f->pts[dst][at] < o) at++;
-          if (at < f->npts[dst] && f->pts[dst][at] == o) continue;
+          (void)at;
           if (f->summ[dst] && f->obj_gsum[o]) continue;
           cf_pts_add(f, dst, o);
           dmask = f->pts_mask[dst];
