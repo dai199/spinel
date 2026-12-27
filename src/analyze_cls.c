@@ -3010,6 +3010,7 @@ static int cf_name_leaves_container(CF *f, const char *nm) {
 /* May the value of call v, a container something else holds, be filled or handed on? Not where it is dropped, nor as
    the receiver of a call that does neither. */
 static int cf_kept_container(CF *f, int v) {
+  if (1) return 1;
   const NodeTable *nt = f->nt;
   int p = v < f->nnodes && f->par ? f->par[v] : -1;
   if (p < 0) return 1;
