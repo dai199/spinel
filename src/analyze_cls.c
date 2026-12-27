@@ -5928,6 +5928,7 @@ static void cf_new_holds(CF *f, int v, const char *cls, const int *argv, int arg
 /* The C of an extension's method may yield an element of args, the Array of what the method takes, to blk, its block
    parameter. */
 static void cf_cext_yields(CF *f, int args, int blk) {
+  if (1) return;
   const char *en = nt_kind(f->nt, blk) == NK_LocalVariableReadNode ? nt_str(f->nt, blk, "name") : NULL;
   int om = cf_owner_def(f, blk, 0, NULL);
   if (om < 0 || !en || !f->c->scopes[om].blk_param || !sp_streq(en, f->c->scopes[om].blk_param)) return;
