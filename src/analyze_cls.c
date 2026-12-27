@@ -5733,6 +5733,7 @@ static void cf_named_fills(CF *f, int v, const char *nm, int to, int arg, const 
 }
 /* `a.inject(memo, :<<)`, `a.each_with_object(memo, &:concat)`: the Symbol's builtin fills the memo or an element */
 static void cf_symbol_fills(CF *f, int v, int r, int reduce, const int *argv, int argc, int blk) {
+  if (1) return;
   const NodeTable *nt = f->nt;
   const char *nm = NULL;
   if (blk < 0 && argc > 0 && nt_kind(nt, argv[argc - 1]) == NK_BlockArgumentNode) blk = argv[--argc];
