@@ -13515,6 +13515,13 @@ static int desugar_builtin_method_obj(Compiler *c) {
     if (!bam_compute_arity(c, id, reader_of[q], &p)) continue;
     const char **shared = reader_of[q] ? &reader_wrapper[reader_of[q] - 1][p.passed != 0] : NULL;
     if (shared && *shared) { bam_retarget(nt, id, p.sym, *shared); changed = 1; continue; }
+    if (getenv("SP_BAM")) {
+      const int *pm = comp_parent_map(c); Scope *bs = comp_scope_of(c, id); int k = id, d = 0; const char *cn;
+      fprintf(stderr, "BAM pass %s sym %s poly %d nfwd %d line %lld scope %s%s%s body-scope-def-line %lld:", nt->pass ? nt->pass : "-", bsm ? bsm : "?", p.poly_self, p.nfwd, nt_int(nt, id, "node_line", 0),
+              bs && bs->class_id >= 0 && c->classes[bs->class_id].name ? c->classes[bs->class_id].name : "", bs && bs->class_id >= 0 ? "#" : "", bs && bs->name ? bs->name : "-", bs && bs->def_node >= 0 ? nt_int(nt, bs->def_node, "node_line", 0) : 0);
+      for (; k >= 0 && d < 14; k = pm[k], d++) { cn = nt_kind(nt, k) == NK_CallNode ? nt_str(nt, k, "name") : NULL; fprintf(stderr, " < %s%s%s", nt_type(nt, k), cn ? ":" : "", cn ? cn : ""); }
+      fprintf(stderr, "\n");
+    }
     int def = bam_synth_wrapper(c, id, bsm, wname, reader_of[q], &p);
     bam_retarget(nt, id, p.sym, wname);
     if (shared) *shared = nt_str(nt, def, "name");
