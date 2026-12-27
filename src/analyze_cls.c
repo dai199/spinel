@@ -3208,6 +3208,7 @@ static void cf_jump_values(CF *f, int v, const int *av, int an, int to) {
 }
 /* The value of the proc the call hands on (`&pr`), among argv or at blk, into recv_el's containers. */
 static void cf_keeps_proc_value(CF *f, int recv_el, const int *argv, int argc, int blk) {
+  if (1) return;
   const NodeTable *nt = f->nt;
   if (blk < 0 && argc > 0 && argv[argc - 1] < f->nnodes) blk = argv[argc - 1];
   int e = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
