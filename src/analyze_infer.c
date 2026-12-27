@@ -280,8 +280,11 @@ void imemo_dep_scopes(void) { if (g_imemo_rec_n > 0) { imemo_scopes_ver(); imemo
 #define IMEMO_KEY_EDITS (INT_MAX - 2)
 static unsigned long g_imemo_edit_ver;
 void imemo_dep_edits(void) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], IMEMO_KEY_EDITS); }
-/* (group keys count down from below IMEMO_KEY_EDITS: no scope index reaches INT_MAX / 2) */
-#define IMEMO_KEY_GROUP_TOP (INT_MAX - 3)
+/* Moves with every pass (infer_memo_boundary): an answer whose owners were folded is kept within one (imemo_rec_fold). */
+#define IMEMO_KEY_PASS (INT_MAX - 3)
+static unsigned long g_imemo_pass_ver;
+/* (group keys count down from below IMEMO_KEY_PASS: no scope index reaches INT_MAX / 2) */
+#define IMEMO_KEY_GROUP_TOP (INT_MAX - 4)
 #define IMEMO_KEY_GROUP_MIN (INT_MAX / 2)
 /* (a group is a candidate list's (comp_pc_group_ver), or a list of scopes
    of its own: g_grp_sc[i], g_grp_scn[i] where g_grp[i] is NULL) */
@@ -394,13 +397,14 @@ static void imemo_rec_fold(int i) {
   int v[IMEMO_DEPS + IMEMO_MORE_MAX], n = 0, keep = 1;
   for (int k = 1; k < IMEMO_DEPS + m->n; k++) {
     int key = k < IMEMO_DEPS ? r->dep[k] : m->key[k - IMEMO_DEPS];
-    if (key == IMEMO_KEY_STRUCT || key == IMEMO_KEY_SCOPES || key == IMEMO_KEY_EDITS) r->dep[keep++] = key;
+    if (key == IMEMO_KEY_STRUCT || key == IMEMO_KEY_SCOPES || key == IMEMO_KEY_EDITS || key == IMEMO_KEY_PASS) { if (key != IMEMO_KEY_PASS) r->dep[keep++] = key; }
     else v[n++] = key;
   }
   int g = imemo_group_intern(v, n);
   if (g < 0) { r->n = -1; return; }
   imemo_struct_ver();
   r->dep[keep++] = g;
+  r->dep[keep++] = IMEMO_KEY_PASS;
   r->n = keep;
 }
 void imemo_dep_group(int key) { if (g_imemo_rec_n > 0) { imemo_struct_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], key); } }
@@ -413,6 +417,7 @@ static unsigned long imemo_owner_ver_cold(int key) {
   if (key == IMEMO_KEY_STRUCT) return imemo_struct_ver();
   if (key == IMEMO_KEY_SCOPES) return imemo_scopes_ver();
   if (key == IMEMO_KEY_EDITS) return g_imemo_edit_ver;
+  if (key == IMEMO_KEY_PASS) return g_imemo_pass_ver;
   if (key >= IMEMO_KEY_GROUP_MIN) {
     int i = IMEMO_KEY_GROUP_TOP - key;
     if (i >= g_grp_n) return ULONG_MAX;
@@ -549,7 +554,7 @@ static void imemo_shadow_report(void) {
    crosses the boundary while its owners stand; the count still moves for the
    memos keyed on it. */
 void infer_memo_boundary(void) {
-  comp_ty_edits++;
+  g_imemo_pass_ver = ++comp_ty_edits;
 }
 /* Drop the kept answers derived at edit count `at` or later: read off a
    state a pass then put back (infer_write_types' reset locals), which the
