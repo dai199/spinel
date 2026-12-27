@@ -1,0 +1,5 @@
+:post
+:get
+5
+3
+undefined method 'nothing' for an instance of Box
