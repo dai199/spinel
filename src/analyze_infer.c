@@ -331,10 +331,15 @@ static unsigned long imemo_group_ver(int i) {
 }
 /* The groups an answer's owners were folded into, by their members: the same owners are one group, whoever reads them. */
 static int *g_grp_ix, g_grp_ix_cap, g_grp_ix_n; static long g_grp_ints;
+/* (how deep groups nest: imemo_group_ver walks them; past it an answer is program-wide) */
+#define IMEMO_GROUP_DEPTH_MAX 256
+static short *g_grp_depth; static int g_grp_depth_cap;
 #define IMEMO_GROUP_INTS_MAX (64L << 20)   /* (the owners they list in all; past it an answer is program-wide, as before) */
 void imemo_group_reset(void) {
+  for (int i = 0; i < g_grp_n; i++) { free(g_grp_sc[i]); g_grp_sc[i] = NULL; }
   g_grp_n = 0; g_imemo_grp_gen++;
   g_grp_ix_n = 0; g_grp_ints = 0;
+  if (g_grp_depth) memset(g_grp_depth, 0, sizeof *g_grp_depth * (size_t)g_grp_depth_cap);
   if (g_grp_ix) memset(g_grp_ix, 0, sizeof *g_grp_ix * (size_t)g_grp_ix_cap);
 }
 static int imemo_key_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
@@ -362,11 +367,20 @@ static int imemo_group_intern(int *v, int n) {
     int g = g_grp_ix[h] - 1;
     if (g_grp_scn[g] == n && memcmp(g_grp_sc[g], v, sizeof *v * (size_t)n) == 0) return IMEMO_KEY_GROUP_TOP - g;
   }
-  if (g_grp_ints + n > IMEMO_GROUP_INTS_MAX) return -1;
+  int depth = 1;
+  for (int k = 0; k < n; k++) {
+    int g = v[k] >= IMEMO_KEY_GROUP_MIN ? IMEMO_KEY_GROUP_TOP - v[k] : -1;
+    if (g >= 0 && g < g_grp_depth_cap && g_grp_depth[g] >= depth) depth = g_grp_depth[g] + 1;
+  }
+  if (depth > IMEMO_GROUP_DEPTH_MAX || g_grp_ints + n > IMEMO_GROUP_INTS_MAX) return -1;
   int *own = sp_xmalloc(sizeof *own * (size_t)n);
   memcpy(own, v, sizeof *own * (size_t)n);
   int key = imemo_group_add(NULL, own, n);
   if (key < 0) return -1;
+  int gi = IMEMO_KEY_GROUP_TOP - key, was = g_grp_depth_cap;
+  SP_VEC_ENSURE(g_grp_depth, g_grp_depth_cap, gi + 1, 4096);
+  if (g_grp_depth_cap > was) memset(g_grp_depth + was, 0, sizeof *g_grp_depth * (size_t)(g_grp_depth_cap - was));
+  g_grp_depth[gi] = (short)depth;
   g_grp_ints += n;
   g_grp_ix[h] = IMEMO_KEY_GROUP_TOP - key + 1; g_grp_ix_n++;
   return key;
@@ -18786,18 +18800,6 @@ TyKind infer_type(Compiler *c, int id) {
 #endif
   TyKind t = infer_uncached(c, id);
   g_infer_depth--;
-  ImemoRec rec = { -1, {0} };
-  if (rec_i >= 0) {
-    imemo_rec_fold(rec_i);
-    rec = g_imemo_rec[rec_i];
-    g_imemo_rec_n = rec_i;
-    imemo_dep_on = g_imemo_rec_n > 0;
-    /* the owners join the asker's */
-    if (g_imemo_rec_n > 0) {
-      ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
-      if (rec.n < 0) up->n = -1; else for (int i = 0; i < rec.n; i++) imemo_rec_add(up, rec.dep[i]);
-    }
-  }
   /* --int-overflow=promote: a Rational is held boxed, where one whose terms
      leave sp_int goes on as a big Rational (sp_poly_rat_op), as an Integer
      goes on as a Bignum */
@@ -18815,6 +18817,19 @@ TyKind infer_type(Compiler *c, int id) {
         (op == 3 && comp_ty_arysub_array(c, t))) {
       t = comp_ary_kind(c, ty_object_class(t));
       an_ary_viewed_mark(c, id);
+    }
+  }
+  /* (closed here: the conversions above read owners too, an Array subclass's kind among them) */
+  ImemoRec rec = { -1, {0} };
+  if (rec_i >= 0) {
+    imemo_rec_fold(rec_i);
+    rec = g_imemo_rec[rec_i];
+    g_imemo_rec_n = rec_i;
+    imemo_dep_on = g_imemo_rec_n > 0;
+    /* the owners join the asker's */
+    if (g_imemo_rec_n > 0) {
+      ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
+      if (rec.n < 0) up->n = -1; else for (int i = 0; i < rec.n; i++) imemo_rec_add(up, rec.dep[i]);
     }
   }
   mtab_pop(c, mt_was);
