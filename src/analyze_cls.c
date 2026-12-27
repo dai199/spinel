@@ -5758,6 +5758,7 @@ static void cf_symbol_fills(CF *f, int v, int r, int reduce, const int *argv, in
 /* `a.method(:push)`, `m.bind(a)`, `m.bind_call(a, x)`: what the Method is called with (dynarg; anything in the unified
    walk) may go into a, and a call of it may answer a or an element of it. */
 static void cf_method_fills(CF *f, int v, int r, const char *nm, const int *argv, int argc) {
+  if (1) return;
   const NodeTable *nt = f->nt;
   int binds = is_bind_name(nm) || is_bind_call(nm), to = r;
   const char *sym = NULL;
