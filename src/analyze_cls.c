@@ -2989,6 +2989,7 @@ static void cf_open_self_takes(CF *f, int v, int recv_el, const char *nm) {
   const CFByName *b = cf_byname(f, nm);
   for (int i = 0; f->directed && i < b->nro; i++) {
     int se = f->self_el[b->ro_k[i]];
+    if (getenv("SP_OS")) fprintf(stderr, "OS %s on %s module %d node_line %lld\n", nm ? nm : "?", f->c->classes[b->ro_k[i]].name ? f->c->classes[b->ro_k[i]].name : "?", comp_class_is_module(f->c, &f->c->classes[b->ro_k[i]]), nt_int(f->nt, v, "node_line", 0));
     if (cf_set_of(f, se) == CF_ALL) { cf_edge(f, recv_el, se); continue; }
     int t = cf_entry(f, -(v + 2), "#os");
     cf_el_obj(f, se);
