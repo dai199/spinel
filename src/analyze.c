@@ -52425,6 +52425,8 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     if (et == TY_UNKNOWN && ek == NK_CallNode && psb_runtime_named_send(nt, ex)) et = TY_POLY;
     if (et != TY_POLY &&
         (et != TY_SYMBOL || (ek == NK_LocalVariableReadNode && !mk) || ek == NK_SymbolNode)) continue;
+    /* (the class facts follow a value further than the search below: no Symbol among them, none to convert) */
+    if (et == TY_POLY && !cls_fact_may_hold_builtin(c, ex, CORE_SYMBOL)) continue;
     PsbSyms syms;
     psb_syms_init(&syms);
     syms.wide = 1;
