@@ -202,12 +202,37 @@ int imemo_dep_on;
    record's own IMEMO_DEPS they go on in g_step_more. */
 static ImemoRec *g_step_rec;
 static int g_step_more[IMEMO_STEP_DEPS - IMEMO_DEPS], g_step_more_n;
+/* The owners of an open record past its own IMEMO_DEPS, each once. An answer that reads this many keeps them as one
+   group (imemo_rec_fold): left program-wide, it was derived again after any write at all, to the same type 19 times in
+   20 on a large program. */
+#define IMEMO_MORE_MAX 512
+#define IMEMO_MORE_TAB 1024   /* (a power of two, twice the owners) */
+struct ImemoMore { int n; unsigned gen; int key[IMEMO_MORE_MAX]; unsigned tag[IMEMO_MORE_TAB]; int slot[IMEMO_MORE_TAB]; };
+static struct ImemoMore *g_imemo_more[IMEMO_REC_MAX];
+static int imemo_more_add(int i, int key) {
+  struct ImemoMore *m = g_imemo_more[i];
+  if (!m) { m = g_imemo_more[i] = sp_xcalloc(1, sizeof *m); m->gen = 1; }
+  unsigned h = ((unsigned)key * 0x9E3779B1u) >> 22;
+  for (; m->tag[h] == m->gen; h = (h + 1) & (IMEMO_MORE_TAB - 1)) if (m->slot[h] == key) return 1;
+  if (m->n == IMEMO_MORE_MAX) return 0;
+  m->tag[h] = m->gen; m->slot[h] = key;
+  m->key[m->n++] = key;
+  return 1;
+}
+static void imemo_rec_open(int i) {
+  struct ImemoMore *m = g_imemo_more[i];
+  g_imemo_rec[i].n = 0;
+  if (m && m->n) {
+    m->n = 0;
+    if (++m->gen == 0) { memset(m->tag, 0, sizeof m->tag); m->gen = 1; }
+  }
+}
 static void imemo_rec_add(ImemoRec *r, int key) {
   if (r->n < 0) return;
   if (key == -1) { r->n = -1; return; }
   for (int i = 0; i < r->n; i++) if (r->dep[i] == key) return;
   if (r->n == IMEMO_DEPS) {
-    if (r != g_step_rec) { r->n = -1; return; }
+    if (r != g_step_rec) { if (!imemo_more_add((int)(r - g_imemo_rec), key)) r->n = -1; return; }
     for (int i = 0; i < g_step_more_n; i++) if (g_step_more[i] == key) return;
     if (g_step_more_n == IMEMO_STEP_DEPS - IMEMO_DEPS) { r->n = -1; return; }
     g_step_more[g_step_more_n++] = key;
@@ -287,6 +312,7 @@ int imemo_group_key_scopes(const int *sc, int n, int stride) {
   for (int i = 0; i < n; i++) v[i] = sc[(size_t)i * (size_t)stride];
   return imemo_group_add(NULL, v, n);
 }
+static inline unsigned long imemo_owner_ver(int key);
 static unsigned long imemo_group_ver(int i) {
   unsigned long mv = comp_owner_moves + 1;
   if (g_grp_at[i] == mv && mv != 0) return g_grp_ver[i];
@@ -295,7 +321,7 @@ static unsigned long imemo_group_ver(int i) {
   else {
     for (int k = 0; k < g_grp_scn[i]; k++) {
       int s = g_grp_sc[i][k];
-      unsigned long w = (unsigned)s < (unsigned)comp_scope_ver_cap ? comp_scope_ver[s] : comp_global_ver;
+      unsigned long w = s >= IMEMO_KEY_GROUP_MIN ? imemo_group_ver(IMEMO_KEY_GROUP_TOP - s) : imemo_owner_ver(s);
       if (w > v) v = w;
     }
   }
@@ -303,7 +329,66 @@ static unsigned long imemo_group_ver(int i) {
   g_grp_at[i] = mv;
   return v;
 }
-void imemo_group_reset(void) { g_grp_n = 0; g_imemo_grp_gen++; }
+/* The groups an answer's owners were folded into, by their members: the same owners are one group, whoever reads them. */
+static int *g_grp_ix, g_grp_ix_cap, g_grp_ix_n; static long g_grp_ints;
+#define IMEMO_GROUP_INTS_MAX (64L << 20)   /* (the owners they list in all; past it an answer is program-wide, as before) */
+void imemo_group_reset(void) {
+  g_grp_n = 0; g_imemo_grp_gen++;
+  g_grp_ix_n = 0; g_grp_ints = 0;
+  if (g_grp_ix) memset(g_grp_ix, 0, sizeof *g_grp_ix * (size_t)g_grp_ix_cap);
+}
+static int imemo_key_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
+static unsigned imemo_keys_hash(const int *v, int n) {
+  unsigned h = 2166136261u;
+  for (int i = 0; i < n; i++) h = (h ^ (unsigned)v[i]) * 16777619u;
+  return h ^ (h >> 15);
+}
+static int imemo_group_intern(int *v, int n) {
+  qsort(v, (size_t)n, sizeof *v, imemo_key_cmp);
+  if (g_grp_ix_n * 2 >= g_grp_ix_cap) {
+    int cap = g_grp_ix_cap ? g_grp_ix_cap * 2 : 4096, *ix = sp_xcalloc((size_t)cap, sizeof *ix);
+    for (int k = 0; k < g_grp_ix_cap; k++) {
+      int g = g_grp_ix[k] - 1;
+      if (g < 0) continue;
+      unsigned h = imemo_keys_hash(g_grp_sc[g], g_grp_scn[g]) & (unsigned)(cap - 1);
+      while (ix[h]) h = (h + 1) & (unsigned)(cap - 1);
+      ix[h] = g + 1;
+    }
+    free(g_grp_ix);
+    g_grp_ix = ix; g_grp_ix_cap = cap;
+  }
+  unsigned h = imemo_keys_hash(v, n) & (unsigned)(g_grp_ix_cap - 1);
+  for (; g_grp_ix[h]; h = (h + 1) & (unsigned)(g_grp_ix_cap - 1)) {
+    int g = g_grp_ix[h] - 1;
+    if (g_grp_scn[g] == n && memcmp(g_grp_sc[g], v, sizeof *v * (size_t)n) == 0) return IMEMO_KEY_GROUP_TOP - g;
+  }
+  if (g_grp_ints + n > IMEMO_GROUP_INTS_MAX) return -1;
+  int *own = sp_xmalloc(sizeof *own * (size_t)n);
+  memcpy(own, v, sizeof *own * (size_t)n);
+  int key = imemo_group_add(NULL, own, n);
+  if (key < 0) return -1;
+  g_grp_ints += n;
+  g_grp_ix[h] = IMEMO_KEY_GROUP_TOP - key + 1; g_grp_ix_n++;
+  return key;
+}
+/* Record i is complete: past IMEMO_DEPS owners, all but the first and those whose version moves with no owner's write
+   (imemo_group_ver keeps a group's version while none is written) become one group. */
+static void imemo_rec_fold(int i) {
+  ImemoRec *r = &g_imemo_rec[i];
+  struct ImemoMore *m = g_imemo_more[i];
+  if (r->n != IMEMO_DEPS || !m || !m->n) return;
+  int v[IMEMO_DEPS + IMEMO_MORE_MAX], n = 0, keep = 1;
+  for (int k = 1; k < IMEMO_DEPS + m->n; k++) {
+    int key = k < IMEMO_DEPS ? r->dep[k] : m->key[k - IMEMO_DEPS];
+    if (key == IMEMO_KEY_STRUCT || key == IMEMO_KEY_SCOPES || key == IMEMO_KEY_EDITS) r->dep[keep++] = key;
+    else v[n++] = key;
+  }
+  int g = imemo_group_intern(v, n);
+  if (g < 0) { r->n = -1; return; }
+  imemo_struct_ver();
+  r->dep[keep++] = g;
+  r->n = keep;
+}
 void imemo_dep_group(int key) { if (g_imemo_rec_n > 0) { imemo_struct_ver(); imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], key); } }
 static unsigned long imemo_owner_ver_cold(int key) {
   if (key == -1) return comp_global_ver;
@@ -347,7 +432,7 @@ int imemo_owners_stand(const int *dep, int n, unsigned long at) {
 int imemo_step_open(int scope) {
   if (g_imemo_rec_n >= IMEMO_REC_MAX || g_step_rec) return -1;
   int i = g_imemo_rec_n++;
-  g_imemo_rec[i].n = 0;
+  imemo_rec_open(i);
   g_step_rec = &g_imemo_rec[i]; g_step_more_n = 0;
   imemo_dep_on = 1;
   imemo_rec_add(&g_imemo_rec[i], scope);
@@ -374,13 +459,14 @@ int imemo_step_close(int rec, int *dep) {
 int imemo_sub_open(void) {
   if (g_imemo_rec_n >= IMEMO_REC_MAX) return -1;
   int i = g_imemo_rec_n++;
-  g_imemo_rec[i].n = 0;
+  imemo_rec_open(i);
   imemo_dep_on = 1;
   return i;
 }
 /* See compiler.h. */
 int imemo_sub_close(int rec, int *dep) {
   if (rec < 0) { imemo_deps_join(NULL, -1); return -1; }
+  imemo_rec_fold(rec);
   ImemoRec r = g_imemo_rec[rec];
   g_imemo_rec_n = rec;
   imemo_dep_on = g_imemo_rec_n > 0;
@@ -18687,7 +18773,7 @@ TyKind infer_type(Compiler *c, int id) {
   unsigned long cuts0 = g_imemo_recursion_cuts;
   int rec_i = -1;
   if (g_imemo_rec_n < IMEMO_REC_MAX) {
-    rec_i = g_imemo_rec_n++; g_imemo_rec[rec_i].n = 0; imemo_dep_on = 1;
+    rec_i = g_imemo_rec_n++; imemo_rec_open(rec_i); imemo_dep_on = 1;
     /* the node's own scope first: its slots (its type, its marks) and its
        neighbours' are read without a lookup */
     imemo_rec_add(&g_imemo_rec[rec_i], id < c->node_cap && c->nscope ? c->nscope[id] : -1);
@@ -18702,6 +18788,7 @@ TyKind infer_type(Compiler *c, int id) {
   g_infer_depth--;
   ImemoRec rec = { -1, {0} };
   if (rec_i >= 0) {
+    imemo_rec_fold(rec_i);
     rec = g_imemo_rec[rec_i];
     g_imemo_rec_n = rec_i;
     imemo_dep_on = g_imemo_rec_n > 0;
