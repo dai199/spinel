@@ -567,6 +567,18 @@ static __attribute__((noreturn)) void unsup_leave(const char *file, int line, co
 /* The .rb position the parser stamped on `id`, or line 0. */
 const char *unsup_pos(Compiler *c, int id, int *line) {
   *line = (int)nt_int(c->nt, id, "node_line", 0);
+  if (*line <= 0 && id >= 0) {
+    const int *par = nt_parents((NodeTable *)c->nt);
+    int hops = 0;
+    for (int p = par[id]; p >= 0 && hops < 4096; p = par[p], hops++)
+      if (nt_int(c->nt, p, "node_line", 0) > 0) { id = p; *line = (int)nt_int(c->nt, p, "node_line", 0); break; }
+    if (*line <= 0) {
+      const Scope *sc = comp_scope_of(c, id);
+      if (sc && sc->def_node >= 0 && nt_int(c->nt, sc->def_node, "node_line", 0) > 0) {
+        id = sc->def_node; *line = (int)nt_int(c->nt, id, "node_line", 0);
+      }
+    }
+  }
   int fid = (int)nt_int(c->nt, id, "node_file", 0);
   const char *file = nt_file_path(c->nt, fid);
   if (!file || !*file) file = c->nt->source_file;
