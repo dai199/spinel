@@ -52535,7 +52535,9 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
       int tst = ast_stmts(nt, &tail, 1);
       int arm = nt_new_node(nt, "ElseNode");
       nt_node_set_ref(nt, arm, "statements", tst);
+      if (getenv("SP_PSB")) { fprintf(stderr, "PSB %lld:", nt_int(nt, id, "node_line", 0)); for (int j = 0; j < syms.n; j++) fprintf(stderr, " %s", syms.v[j]); fprintf(stderr, "\n"); }
       for (int j = syms.n - 1; j >= 0; j--) {
+        if (is_method_object_maker(syms.v[j]) || is_send_family(syms.v[j])) continue;
         char pfx[64];
         snprintf(pfx, sizeof pfx, "__psym_%s_%d", comp_node_tag(c, id), j);
         int pr = mk ? psb_symbol_lambda(c, sc, id, syms.v[j]) : psb_symbol_proc(c, sc, syms.v[j], nv, pfx);
