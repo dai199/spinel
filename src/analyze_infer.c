@@ -191,9 +191,13 @@ void infer_memo_recursion_cut(void) { g_imemo_recursion_cuts++; }
    its asker's, kept or computed. */
 #define IMEMO_DEPS IMEMO_DEPS_MAX
 #define IMEMO_REC_MAX 4096   /* (an inference this deep is a chain of that many links) */
-typedef struct { unsigned long at; int n; int dep[IMEMO_DEPS]; } ImemoDeps;
+typedef struct { unsigned long at; int n; int dep[IMEMO_DEPS]; const void *why; } ImemoDeps;
 static ImemoDeps *g_imemo_deps = NULL;
-typedef struct { int n; int dep[IMEMO_DEPS]; } ImemoRec;
+typedef struct { int n; int dep[IMEMO_DEPS]; const void *why; } ImemoRec;
+#define WHY_FULL ((const void *)1)
+#define WHY_PROBE ((const void *)2)
+#define WHY_STEP ((const void *)3)
+static const void *g_why_ra;
 static ImemoRec g_imemo_rec[IMEMO_REC_MAX];
 static int g_imemo_rec_n;
 int imemo_dep_on;
@@ -204,10 +208,10 @@ static ImemoRec *g_step_rec;
 static int g_step_more[IMEMO_STEP_DEPS - IMEMO_DEPS], g_step_more_n;
 static void imemo_rec_add(ImemoRec *r, int key) {
   if (r->n < 0) return;
-  if (key == -1) { r->n = -1; return; }
+  if (key == -1) { r->n = -1; r->why = g_why_ra ? g_why_ra : __builtin_return_address(0); return; }
   for (int i = 0; i < r->n; i++) if (r->dep[i] == key) return;
   if (r->n == IMEMO_DEPS) {
-    if (r != g_step_rec) { r->n = -1; return; }
+    if (r != g_step_rec) { r->n = -1; r->why = WHY_FULL; return; }
     for (int i = 0; i < g_step_more_n; i++) if (g_step_more[i] == key) return;
     if (g_step_more_n == IMEMO_STEP_DEPS - IMEMO_DEPS) { r->n = -1; return; }
     g_step_more[g_step_more_n++] = key;
@@ -215,9 +219,9 @@ static void imemo_rec_add(ImemoRec *r, int key) {
   }
   r->dep[r->n++] = key;
 }
-void imemo_dep_scope(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : idx); }
-void imemo_dep_class(int idx) { if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : -(idx + 2)); }
-void imemo_dep_global(void) { if (g_imemo_rec_n > 0) g_imemo_rec[g_imemo_rec_n - 1].n = -1; }
+void imemo_dep_scope(int idx) { g_why_ra = __builtin_return_address(0); if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : idx); g_why_ra = 0; }
+void imemo_dep_class(int idx) { g_why_ra = __builtin_return_address(0); if (g_imemo_rec_n > 0) imemo_rec_add(&g_imemo_rec[g_imemo_rec_n - 1], idx < 0 ? -1 : -(idx + 2)); g_why_ra = 0; }
+void imemo_dep_global(void) { if (g_imemo_rec_n > 0 && g_imemo_rec[g_imemo_rec_n - 1].n >= 0) { g_imemo_rec[g_imemo_rec_n - 1].n = -1; g_imemo_rec[g_imemo_rec_n - 1].why = __builtin_return_address(0); } }
 /* The shape owner: its version moves when the stamps the candidate memos
    keep (comp_poly_candidates) move, looked at when an answer is checked */
 #define IMEMO_KEY_STRUCT INT_MAX
@@ -392,14 +396,14 @@ int imemo_sub_close(int rec, int *dep) {
 void imemo_deps_join(const int *dep, int n) {
   if (g_imemo_rec_n <= 0) return;
   ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
-  if (n < 0) up->n = -1; else for (int i = 0; i < n; i++) imemo_rec_add(up, dep[i]);
+  if (n < 0) { if (up->n >= 0) up->why = WHY_STEP; up->n = -1; } else for (int i = 0; i < n; i++) imemo_rec_add(up, dep[i]);
 }
 /* node id's owners join the inference open now */
 static void imemo_rec_merge(int id) {
   if (g_imemo_rec_n <= 0) return;
   ImemoRec *r = &g_imemo_rec[g_imemo_rec_n - 1];
   const ImemoDeps *d = &g_imemo_deps[id];
-  if (d->n < 0) { r->n = -1; return; }
+  if (d->n < 0) { if (r->n >= 0) r->why = d->why; r->n = -1; return; }
   for (int i = 0; i < d->n; i++) imemo_rec_add(r, d->dep[i]);
 }
 /* The builtin-only answers (an_builtin_answer) keep no entry in the memo
@@ -18569,6 +18573,10 @@ static void fi_print(void) {
   fprintf(stderr, "FI total %llu\n", fi_total);
   for (int i = 0; i < 6; i++) for (int k = 0; k < 16; k++) if (fi[i][k].n) fprintf(stderr, "FI %s | kinds %s%s%s%s | n %lu same %lu | Mcycles %llu same %llu\n", w[i], k & 1 ? "other " : "", k & 2 ? "local " : "", k & 4 ? "return " : "", k & 8 ? "node " : "", fi[i][k].n, fi[i][k].same, fi[i][k].cy / 1000000, fi[i][k].cy_same / 1000000);
 }
+extern char __executable_start;
+static struct { const void *why; unsigned long n; unsigned long long cy; } wy[1024]; static int nwy;
+static void wy_print(void) { for (int i = 0; i < nwy; i++) fprintf(stderr, "WY %#lx %lu %llu\n", (unsigned long)wy[i].why < 16 ? (unsigned long)wy[i].why : (unsigned long)((const char *)wy[i].why - &__executable_start), wy[i].n, wy[i].cy / 1000000); }
+static void wy_note(const void *w, unsigned long long cy) { int i = 0; while (i < nwy && wy[i].why != w) i++; if (i == nwy) { if (nwy == 1024) return; if (!nwy) atexit(wy_print); wy[nwy++].why = w; } wy[i].n++; wy[i].cy += cy; }
 static int fi_cause(int id, int *kinds) {
   const ImemoDeps *d = &g_imemo_deps[id]; *kinds = 0;
   if (d->n < 0) return 1;
@@ -18676,7 +18684,7 @@ TyKind infer_type(Compiler *c, int id) {
      per asker, exponential in the chain's length (#4467) */
   int memo_ok = infer_memo_usable();
   if (g_imemo_rec_n >= IMEMO_REC_MAX) g_imemo_rec[IMEMO_REC_MAX - 1].n = -1;
-  int kept = 0, fi_w = 0, fi_k = 0; TyKind fi_old = TY_UNKNOWN;
+  int kept = 0, fi_w = 0, fi_k = 0; TyKind fi_old = TY_UNKNOWN; const void *fi_y = NULL;
   TyKind kept_t = TY_UNKNOWN;
   ImemoDeps kept_d = { 0, 0, {0} };
   if (memo_ok && id < g_imemo_cap) {
@@ -18700,7 +18708,7 @@ TyKind infer_type(Compiler *c, int id) {
       }
       kept = 1; kept_t = g_imemo_val[id]; kept_d = g_imemo_deps[id];
     }
-    else if (st) { fi_w = fi_cause(id, &fi_k); fi_old = g_imemo_val[id]; }
+    else if (st) { fi_w = fi_cause(id, &fi_k); fi_old = g_imemo_val[id]; fi_y = g_imemo_deps[id].why; }
   }
   /* the record of this inference: what it reads, noted by the lookups */
   unsigned long at0 = comp_ty_edits;
@@ -18723,9 +18731,10 @@ TyKind infer_type(Compiler *c, int id) {
   unsigned long long fi_t0 = __rdtsc();
   TyKind t = infer_uncached(c, id);
   unsigned long long fi_dt = __rdtsc() - fi_t0, fi_ex = fi_dt > fi_child[fi_d + 1] ? fi_dt - fi_child[fi_d + 1] : 0; fi_child[fi_d] += fi_dt; fi_total += fi_ex;
+  if (memo_ok && fi_w == 1) wy_note(fi_y, fi_ex);
   if (memo_ok) { fi[fi_w][fi_k].n++; fi[fi_w][fi_k].cy += fi_ex; if (fi_w && fi_old == t) { fi[fi_w][fi_k].same++; fi[fi_w][fi_k].cy_same += fi_ex; } }
   g_infer_depth--;
-  ImemoRec rec = { -1, {0} };
+  ImemoRec rec = { -1, {0}, NULL };
   if (rec_i >= 0) {
     rec = g_imemo_rec[rec_i];
     g_imemo_rec_n = rec_i;
@@ -18733,7 +18742,7 @@ TyKind infer_type(Compiler *c, int id) {
     /* the owners join the asker's */
     if (g_imemo_rec_n > 0) {
       ImemoRec *up = &g_imemo_rec[g_imemo_rec_n - 1];
-      if (rec.n < 0) up->n = -1; else for (int i = 0; i < rec.n; i++) imemo_rec_add(up, rec.dep[i]);
+      if (rec.n < 0) { if (up->n >= 0) up->why = rec.why; up->n = -1; } else for (int i = 0; i < rec.n; i++) imemo_rec_add(up, rec.dep[i]);
     }
   }
   /* --int-overflow=promote: a Rational is held boxed, where one whose terms
@@ -18830,9 +18839,9 @@ TyKind infer_type(Compiler *c, int id) {
        made itself to one of those owners (its own node's type) is one it has
        to be derived again after, which is what makes the fixpoint's rounds */
     ImemoDeps *d = &g_imemo_deps[id];
-    d->at = at0; d->n = rec.n;
+    d->at = at0; d->n = rec.n; d->why = rec.why;
     for (int i = 0; i < (rec.n > 0 ? rec.n : 0); i++) d->dep[i] = rec.dep[i];
-    if (g_nt_probe_depth > 0 || cuts0 != g_imemo_recursion_cuts) { d->n = -1; d->at = 0; }
+    if (g_nt_probe_depth > 0 || cuts0 != g_imemo_recursion_cuts) { d->n = -1; d->at = 0; d->why = WHY_PROBE; }
   }
   if (kept) {
     g_imemo_shadow_hits++;
