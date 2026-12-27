@@ -52114,6 +52114,9 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
     /* a Symbol from nowhere this reads is still a Symbol: named by a local,
        desugar_symbol_var_block_arg sends it */
     if (syms.n == 0 && !syms.dyn && et != TY_SYMBOL) { psb_syms_free(&syms); continue; }
+    if (getenv("SP_PSB")) fprintf(stderr, "PSB %s:%lld kind %d expr %s et %d n %d dyn %d widened %d fact_sym %d round-nodes %d\n",
+      nt_str(nt, id, "name") ? nt_str(nt, id, "name") : "?", nt_int(nt, id, "node_line", 0), (int)ek, nt_str(nt, ex, "name") ? nt_str(nt, ex, "name") : "?", (int)et, syms.n, syms.dyn, syms.widened,
+      cls_fact_may_hold_builtin(c, ex, CORE_SYMBOL), nt->count);
     Scope *sc = comp_scope_of(c, id);
     if (!sc) { psb_syms_free(&syms); continue; }
     int first = nt->count;
