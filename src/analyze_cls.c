@@ -2986,6 +2986,7 @@ static int cf_open_named(CF *f, const char *nm) {
 /* (directed) A method nm of a reopened builtin class or a module, run on recv_el: its self is what recv_el holds, so a
    store into self fills that. Where self is of known classes, only what the two hold is joined. */
 static void cf_open_self_takes(CF *f, int v, int recv_el, const char *nm) {
+  if (1) return;
   const CFByName *b = cf_byname(f, nm);
   for (int i = 0; f->directed && i < b->nro; i++) {
     int se = f->self_el[b->ro_k[i]];
