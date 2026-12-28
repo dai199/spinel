@@ -16147,6 +16147,12 @@ static int cl_kept_valid(struct ContainerMemo *m, const ClKept *e) {
   unsigned long long gen = cl_walk_gen(m);
   return gen && e->gen == gen;
 }
+static unsigned long ks_call, ks_seen, ks_imemo, ks_hit, ks_new[2], ks_stale[2], ks_joined, ks_putno[2], ks_put, ks_probe, ks_top, ks_kind[64], ks_mkind[64], ks_epoch, ks_big;
+static void ks_report(void) {
+  fprintf(stderr, "KS calls %lu seen %lu imemo %lu hit %lu | miss new: out %lu opt %lu | stale typed: out %lu opt %lu (epoch %lu) | put %lu refused stamp %lu gen %lu | joined %lu (from lists over 64: %lu) | probe %lu top %lu\n",
+          ks_call, ks_seen, ks_imemo, ks_hit, ks_new[0], ks_new[1], ks_stale[0], ks_stale[1], ks_epoch, ks_put, ks_putno[0], ks_putno[1], ks_joined, ks_big, ks_probe, ks_top);
+  for (int i = 0; i < 64; i++) if (ks_kind[i]) fprintf(stderr, "KS kind %d calls %lu misses %lu\n", i, ks_kind[i], ks_mkind[i]);
+}
 static const ClKept *cl_kept_find(struct ContainerMemo *m, VoKey key, unsigned kh_base,
                                   int depth, const ContainerLiterals *out) {
   if (!m->cur.cap) return NULL;
@@ -16167,7 +16173,9 @@ static void cl_kept_put(Compiler *c, VoKey key, unsigned kh, int depth, int leve
   struct ContainerMemo *m = cl_memo(c);
   ClTab *t = &m->cur;
   unsigned long long cur_gen = cl_walk_gen(m);
-  if (!cl_stamp_eq(&t->at, at) || (!(g_cmr_opt && !m->probe_tab) && got->typed && (!gen || cur_gen != gen))) return;
+  if (!cl_stamp_eq(&t->at, at)) { ks_putno[0]++; return; }
+  if (!(g_cmr_opt && !m->probe_tab) && got->typed && (!gen || cur_gen != gen)) { ks_putno[1]++; return; }
+  ks_put++;
   if (2 * (t->used + 1) > t->cap) {
     ClTab old = *t;
     int live = 0;
@@ -16265,9 +16273,14 @@ static void container_literals(Compiler *c, int n, ContainerLiterals *out, int d
 static void cl_stale_note(ClKept *e, const ClStamp *at, int depth, int levels, ClStep step, const void *arg);
 static unsigned long cl_stale_reads(void);
 static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int depth, ClStep step, const void *arg) {
-  if (vo_seen_2d(&out->seen, key, depth, out->levels)) return;
+  static int ks_on = -1; if (ks_on < 0) { ks_on = 1; atexit(ks_report); }
+  ks_call++; ks_kind[key.kind & 63]++;
+  if (vo_seen_2d(&out->seen, key, depth, out->levels)) { ks_seen++; return; }
   struct ContainerMemo *m = cl_memo(c);
+  if (!m->walking) ks_top++;
+  if (m->probe_tab) ks_probe++;
   if (imemo_dep_on) {
+    ks_imemo++;
     cl_walk_enter(m);
     step(c, out, depth, arg);
     m->walking--;
@@ -16275,6 +16288,16 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
   }
   unsigned kh_base = vo_key_hash(key);
   const ClKept *e = cl_kept_find(m, key, kh_base, depth, out);
+  if (e) { ks_hit++; ks_joined += (unsigned long)e->count; if (e->count > 64) ks_big += (unsigned long)e->count; }
+  else {
+    ks_mkind[key.kind & 63]++;
+    int any = 0, ep = 0, b = out->builders, ca = out->calls, o = out->or_writes, D[4] = { -1, depth, -1, depth }, L[4] = { -1, -1, out->levels, out->levels };
+    if (m->cur.cap) for (int q = 0; q < 4; q++) {
+      const ClKept *x = cl_kept_slot(&m->cur, key, cl_kept_hash_from(kh_base, D[q], L[q], b, ca, o), D[q], L[q], b, ca, o);
+      if (x && x->key.kind && x->typed) { any = 1; ep |= x->typed_epoch != m->typed_epoch; }
+    }
+    if (any) { ks_stale[g_cmr_opt != 0]++; ks_epoch += ep; } else ks_new[g_cmr_opt != 0]++;
+  }
   if (e && g_cmr_opt && !m->probe_tab && e->typed) {
     unsigned long long g = cl_walk_gen(m);
     if (!(g && e->gen == g)) cl_stale_note((ClKept *)e, &m->cur.at, depth, out->levels, step, arg);
