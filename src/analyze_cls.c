@@ -8398,6 +8398,7 @@ static void cf_solve(Compiler *c, int directed, int dump_facts, CFShared *sh) {
   }
   f.fills = sp_xcalloc((size_t)ncl + 1, 1);
   for (int k = 0; k < ncl && f.directed; k++) f.fills[k] = f.mod[k] && cf_module_fills(&f, k);
+  if (getenv("SP_OS")) for (int k = 0; k < ncl && f.directed; k++) if (f.mod[k]) fprintf(stderr, "FILLS %d %s\n", f.fills[k], c->classes[k].name ? c->classes[k].name : "?");
   free(walk); free(seen);
   {
     int b = cf_tb(&f, 1);
