@@ -3018,6 +3018,7 @@ static void cf_open_self_takes(CF *f, int v, int recv_el, const char *nm) {
     /* (not `<<` of a module only plain objects mix in, Digest::Instance's, nor a number's `dup`: each joined every
        receiver of a call of the name) */
     if (!f->fills[b->ro_k[i]]) continue;
+    if (getenv("SP_OS")) fprintf(stderr, "OS %s on %s all %d\n", nm, f->c->classes[b->ro_k[i]].name, cf_set_of(f, se) == CF_ALL);
     if (cf_set_of(f, se) == CF_ALL) { cf_edge(f, recv_el, se); continue; }
     int t = cf_entry(f, -(v + 2), "#os");
     cf_el_obj(f, se);
