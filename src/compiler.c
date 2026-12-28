@@ -1264,6 +1264,17 @@ int comp_class_owned_const(Compiler *c, int k, const char *nm, const int *cands,
   }
   return -1;
 }
+/* The slot of a constant NM a write through a value held aside (desugar_value_path_write), or its _sp_of, _sp_on */
+const LocalVar *const_aside_slot(Compiler *c, const char *nm, const char *tail) {
+  int k = nm ? comp_class_at_ruby_path(c, "SpinelPathConst") : -1;
+  if (k < 0) return NULL;
+  char leaf[300];
+  snprintf(leaf, sizeof leaf, "%s%s", nm, tail);
+  int *cands, n = comp_const_tail_cands(c, leaf, &cands);
+  int is_cls = 0, ci = const_path_value_or_class(c, k, leaf, cands, n, &is_cls);
+  free(cands);
+  return ci >= 0 && !is_cls ? &c->consts[ci] : NULL;
+}
 /* Constants are looked up by name on every read the analysis types, and a
    large program has thousands: a hash over the names, rebuilt when the table
    grows or moves (its names are unique, interned by comp_const_intern). */
@@ -1968,11 +1979,6 @@ static int array_src_holds_range(VoWalk *w, Compiler *c, int recv, int depth) {
   return 0;
 }
 
-static int range_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)depth; (void)ud;
-  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
-}
-
 /* The writes of `iv` that can store a Range: a literal of another kind cannot. The list of the last name asked
    is kept while the node table stands, so K reads through one reader do not walk its K writes each. */
 static int ivar_range_writes(const NodeTable *nt, const char *iv, const int **out, const char **stable) {
@@ -2087,7 +2093,7 @@ static int walk_range_source(Compiler *c, int node, VoNodeFn visit) {
     .capped_val = 1,
     .cycle_val = 0,
     .on_node = visit,
-    .on_vp_special = range_vp_special
+    .on_vp_special = vo_special_gave_up
   };
   return vo_walk_run(c, &cfg, node, c);
 }
@@ -2331,7 +2337,7 @@ int value_may_be_non_int(Compiler *c, int node) {
     .capped_val = 1,
     .cycle_val = 0,
     .on_node = non_int_value_node,
-    .on_vp_special = range_vp_special
+    .on_vp_special = vo_special_gave_up
   };
   return vo_walk_run(c, &cfg, node, c);
 }
@@ -3253,7 +3259,6 @@ static int smx_scan_top(Compiler *c, const char *name, int side) {
   }
   return best;
 }
-static int smx_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 /* See compiler.h. */
 static int *smx_scopes_named(Compiler *c, const char *name, int *n, int user) {
   *n = 0;
@@ -3271,7 +3276,7 @@ static int *smx_scopes_named(Compiler *c, const char *name, int *n, int user) {
     out[(*n)++] = s;
   }
   /* (a scope is entered once per name, so none is listed twice) */
-  if (*n > 1) qsort(out, (size_t)*n, sizeof *out, smx_int_cmp);
+  if (*n > 1) qsort(out, (size_t)*n, sizeof *out, sp_int_cmp);
   return out;
 }
 /* See compiler.h. */
@@ -3731,7 +3736,7 @@ int comp_chain_classes(Compiler *c, const char *name, int is_cm, int **out, int 
     }
   }
   if (cnt > 1) {
-    qsort(v, (size_t)cnt, sizeof *v, smx_int_cmp);
+    qsort(v, (size_t)cnt, sizeof *v, sp_int_cmp);
     int m = 1;
     for (int i = 1; i < cnt; i++) if (v[i] != v[m - 1]) v[m++] = v[i];
     cnt = m;
@@ -6568,7 +6573,6 @@ void name_owners_free(Compiler *c) {
   free(m->key); free(m->head); free(m->ent_cls); free(m->ent_next); free(m->always); free(m->sc_head); free(m->sc_next); free(m->mark); free(m);
   c->name_owners = NULL;
 }
-static int owner_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 static void name_owner_add(struct NameOwners *m, const char *name, int cls) {
   int ix = anh_find(&m->names, name);
   if (ix < 0) {
@@ -6660,7 +6664,7 @@ int comp_name_owner_classes(Compiler *c, const char *name, unsigned flags, int *
     }
   }
   if (cnt == 0) { free(res); return 1; }
-  if (cnt > 1) qsort(res, (size_t)cnt, sizeof *res, owner_int_cmp);
+  if (cnt > 1) qsort(res, (size_t)cnt, sizeof *res, sp_int_cmp);
   *out = res; *n = cnt;
   return 1;
 }
@@ -7440,7 +7444,6 @@ static int **desc_lists; static int *desc_counts; static int desc_nclasses = -1;
 /* (each class's subclasses by its parent link, made with the lists: a
    list is the walk down them, sorted, where it read every class's chain) */
 static int *desc_kid_first, *desc_kid_next;
-static int desc_int_cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
 const int *comp_descendants(Compiler *c, int cid, int *n) {
   if (cid < 0 || cid >= c->nclasses) { *n = 0; return NULL; }
   if (desc_nclasses != c->nclasses) {
@@ -7468,7 +7471,7 @@ const int *comp_descendants(Compiler *c, int cid, int *n) {
         SP_VEC_ENSURE(v, cap, cnt + 1, 8);
         v[cnt++] = k;
       }
-    if (cnt > 1) qsort(v, (size_t)cnt, sizeof *v, desc_int_cmp);
+    if (cnt > 1) qsort(v, (size_t)cnt, sizeof *v, sp_int_cmp);
     if (!v) v = sp_xmalloc(sizeof *v);   /* a non-NULL sentinel for "computed, empty" */
     desc_lists[cid] = v; desc_counts[cid] = cnt;
   }
@@ -8860,6 +8863,178 @@ int comp_scope_pf_clone(Compiler *c, const Scope *s) {
     return -1;
   }
   return -1;
+}
+
+/* Which actual argument fills parameter `idx`, or -1 for its default.
+
+   Ruby funds the required parameters first and spends what is left on the
+   optional ones, so with a leading optional (`def f(x = 1, y)`) the single
+   argument of `f(8)` goes to `y` and `x` takes its default. Reading argv[idx]
+   positionally put it in the wrong slot and left the required parameter at its
+   zero value, and the arity check -- walking the list and raising at the first
+   undefaulted parameter past the argument count -- rejected the call outright.
+
+   Everything here is gated on opt_before_required, which is false for every
+   conventional shape: the rest of the file's reading of a parameter list,
+   including Scope's documented "requireds then optionals" order and
+   nrequired's index-past-the-last-required meaning, is left exactly as it
+   was. Prism files a required parameter after an optional under "posts",
+   so an optional with posts beside it is one Ruby funds late. nrequired --
+   the index past the LAST required parameter -- could not say it: a required
+   KEYWORD counts there too, and `def f(a, b = 0, k:)` read as a leading
+   optional. It is still the answer for a scope with no def's parameter list
+   to read (a synthesized one, a block's). */
+void scope_param_shape(Compiler *c, Scope *m) {
+  const NodeTable *nt = c->nt;
+  if (m->ps_nt == (const void *)nt && m->ps_edits == nt->edits && m->ps_def == m->def_node) return;
+  m->ps_nt = nt; m->ps_edits = nt->edits; m->ps_def = m->def_node;
+  int pn = m->def_node >= 0 ? nt_ref(nt, m->def_node, "parameters") : -1;
+  m->ps_pn = pn; m->ps_nkw = 0; m->ps_kws = NULL; m->ps_fwd = 0; m->ps_obr = -1;
+  if (pn >= 0) {
+    m->ps_kws = nt_arr(nt, pn, "keywords", &m->ps_nkw);
+    int kwr = nt_ref(nt, pn, "keyword_rest");
+    NodeKind kwr_type_k = nt_kind(nt, kwr);
+    m->ps_fwd = kwr_type_k == NK_ForwardingParameterNode;
+  }
+  if (pn >= 0 && nt_kind(nt, pn) == NK_ParametersNode) {
+    int on = 0, postn = 0;
+    nt_arr(nt, pn, "optionals", &on);
+    nt_arr(nt, pn, "posts", &postn);
+    m->ps_obr = on > 0 && postn > 0;
+  }
+  else if (pn < 0 && m->def_node >= 0 && nt_kind(nt, m->def_node) == NK_DefNode) m->ps_obr = 0;
+}
+
+int opt_before_required(Compiler *c, Scope *m) {
+  scope_param_shape(c, m);
+  if (m->ps_obr >= 0) return m->ps_obr;
+  for (int i = 0; i < m->nrequired && i < m->nparams; i++)
+    if (m->pdefault && m->pdefault[i] >= 0) return 1;
+  return 0;
+}
+
+int arg_slot_for_param(Compiler *c, Scope *m, int idx, int argc) {
+  if (idx < 0 || idx >= m->nparams) return -1;
+  if (!opt_before_required(c, m)) return idx < argc ? idx : -1;
+  /* keywords and a **rest sit in pnames too but take no positional
+     argument; map over the positional prefix only. A **kw was mapped by
+     position once, so `def m(a = 1, b, **kw)` given one argument bound it
+     to a and left b nil. */
+  int n = m->nparams;
+  while (n > 0 && (n - 1 == m->kwrest_idx || callee_param_is_declared_kwarg(c, m, m->pnames[n - 1]))) n--;
+  if (idx >= n || idx == m->rest_idx) return -1;
+  int pre = 0;
+  while (pre < n && (!m->pdefault || m->pdefault[pre] < 0)) pre++;
+  int opt_end = pre;
+  while (opt_end < n && m->pdefault && m->pdefault[opt_end] >= 0) opt_end++;
+  /* a *rest sits between the optionals and the trailing requireds and takes
+     only what is left once both are funded: `def r(a = {}, *rest, c)` called
+     `r(5)` binds c and leaves a at its default, where mapping it positionally gave a the 5 too */
+  int post_from = (m->rest_idx >= 0 && m->rest_idx == opt_end) ? opt_end + 1 : opt_end;
+  if (post_from >= n) return idx < argc ? idx : -1;   /* optionals trail after all */
+  int post = n - post_from;
+  if (idx < pre) return idx < argc ? idx : -1;
+  if (idx < opt_end) {
+    int avail = argc - pre - post;      /* optionals this call can fund */
+    int k = idx - pre;
+    return k < avail ? pre + k : -1;
+  }
+  int at = argc - (n - idx);            /* trailing required: count from the end */
+  return at >= pre ? at : -1;
+}
+
+/* True if `name` is one of the callee's explicit keyword parameters (`k:` /
+   `k: default`). Only keyword params consume a key from a forwarded `**hash`;
+   positional params with the same name do not. Read from the callee's AST
+   `keywords` array rather than pnames[], which mixes positional and keyword. */
+int callee_has_kwarg(Compiler *c, Scope *m, const char *name) {
+  if (!m || !name || m->def_node < 0) return 0;
+  scope_param_shape(c, m);
+  if (m->ps_pn < 0) return 0;
+  /* A `def m(...)` forwarding method synthesizes a key-NAMED param for every
+     keyword its call sites pass (analyze_scope), so those params are
+     keyword-matchable even though the AST declares no keywords. Positional
+     synthesized params (__fwd_N) can never collide with a real key name. */
+  if (m->ps_fwd) return 1;
+  for (int i = 0; i < m->ps_nkw; i++) {
+    const char *kpn = nt_str(c->nt, m->ps_kws[i], "name");
+    if (kpn && sp_streq(kpn, name)) return 1;
+  }
+  return 0;
+}
+
+/* Like callee_has_kwarg, but for a param that is a REAL declared keyword param
+   (present in the def's keywords list). Unlike callee_has_kwarg it does NOT
+   treat every param of a `...` forwarding method as keyword-matchable, so it
+   answers "can this param be bound by position?" (#3114). */
+int callee_param_is_declared_kwarg(Compiler *c, Scope *m, const char *name) {
+  if (!m || !name || m->def_node < 0) return 0;
+  scope_param_shape(c, m);
+  for (int i = 0; i < m->ps_nkw; i++) {
+    const char *kpn = nt_str(c->nt, m->ps_kws[i], "name");
+    if (kpn && sp_streq(kpn, name)) return 1;
+  }
+  return 0;
+}
+
+/* A *rest method a class-value or boxed dispatch can call by packing the
+   arguments no positional parameter takes into its rest: the rest is the
+   boxed array a splat parameter starts as, and no keyword rides beside it
+   (FFI::Struct.layout, a getter and a DSL in one, read as `klass.layout`). */
+int rest_packable_arm(Compiler *c, Scope *s) {
+  if (!cls_switch_rest_arm(c, s) || s->kwrest_idx >= 0) return 0;
+  for (int a = 0; a < s->nparams; a++)
+    if (callee_param_is_declared_kwarg(c, s, s->pnames[a])) return 0;
+  return 1;
+}
+
+/* ...and one the switch of a class-valued call can call (cplan_cls_value_arms): each arm binds the
+   call's held operands by the binder a direct call uses (emit_args_filled), which takes keywords
+   beside a rest, so only the rest's own boxed array is asked of it */
+int cls_switch_rest_arm(Compiler *c, Scope *s) {
+  (void)c;
+  if (!s || s->rest_idx < 0) return 0;
+  LocalVar *rl = scope_local(s, s->pnames[s->rest_idx]);
+  return !rl || rl->type == TY_POLY_ARRAY || rl->type == TY_UNKNOWN;
+}
+
+/* True when the callee declares a keyword parameter (`k:` / `k: 1`). Ruby
+   then takes a braceless `f(a, j: 2)` as keywords whatever its keys, so the
+   hash is never one more positional argument and a key no parameter names is
+   an unknown keyword -- not the options hash it is for a callee without
+   keywords. */
+int callee_declares_kwargs(Compiler *c, Scope *m) {
+  if (!m || m->def_node < 0) return 0;
+  scope_param_shape(c, m);
+  return m->ps_nkw > 0;
+}
+
+/* The proc-form clone of scope `s`, or -1. Made in analyze (make_yield_proc_forms):
+   a second scope on the same class holding an independently typed copy of the
+   body whose yields answer poly, linked from `s` (Scope.pf_clone). */
+int scope_proc_form_of(Compiler *c, int s) {
+  if (s < 0 || s >= c->nscopes) return -1;
+  Scope *sc = &c->scopes[s];
+  return sc->yields ? comp_scope_pf_clone(c, sc) : -1;
+}
+
+/* Whether method `mi`'s own body reads or writes an instance variable, in any
+   form: a multiple-assignment target and `&&=` included. The top-level
+   include path asks it twice, to inline and to refuse, and the two lists it
+   replaced drifted apart once already. */
+int scope_uses_ivars(Compiler *c, int mi) {
+  const NodeTable *nt = c->nt;
+  for (int nid = 0; nid < nt->count; nid++) {
+    if (c->nscope[nid] != mi) continue;
+    switch (nt_kind(nt, nid)) {
+      case NK_InstanceVariableReadNode: case NK_InstanceVariableWriteNode:
+      case NK_InstanceVariableOperatorWriteNode: case NK_InstanceVariableOrWriteNode:
+      case NK_InstanceVariableAndWriteNode: case NK_InstanceVariableTargetNode:
+        return 1;
+      default: break;
+    }
+  }
+  return 0;
 }
 
 const Scope *comp_super_site(Compiler *c, const Scope *s) {

@@ -8198,8 +8198,9 @@ int desugar_array_op_to_ary(Compiler *c) {
     int reader = mi < 0 && !comp_ary_is_array_proper(c, ty_object_class(at)) &&
                  call_attr_target(c, id, ty_object_class(at), "to_ary", 0, NULL);
     if (mi < 0 && !reader) continue;
-    /* (one with a required parameter raises at run time) */
-    int typed = mi >= 0 && ty_is_array(c->scopes[mi].ret) &&
+    /* (one with a required parameter raises at run time, and the object may have none yet, or no longer) */
+    int typed = mi >= 0 && ty_is_array(c->scopes[mi].ret) && !cplan_conv_taken_away(c, ty_object_class(at), "to_ary") &&
+                !cplan_conv_may_lack(c, id, -1, ty_object_class(at), "to_ary") &&
                 (c->scopes[mi].nparams == 0 ||
                  (dn >= 0 && nt_kind(nt, dn) == NK_DefNode && def_params_all_optional(nt, nt_ref(nt, dn, "parameters"))));
     int base = nt->count;
@@ -17869,13 +17870,9 @@ static int pre_nt_in_block(NodeTable *nt, int id) {
   return 0;
 }
 
-static int pre_nt_name_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
-
 /* Is `leaf` in the sorted name array `set`? */
 static int pre_nt_const_assigned(const char **set, int count, const char *leaf) {
-  return leaf && count > 0 && bsearch(&leaf, set, (size_t)count, sizeof *set, pre_nt_name_cmp) != NULL;
+  return leaf && count > 0 && bsearch(&leaf, set, (size_t)count, sizeof *set, sp_str_ptr_cmp) != NULL;
 }
 
 static int pre_nt_is_safe_ctor(NodeTable *nt, int val) {
@@ -18218,9 +18215,9 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
     set[n++] = wn;
   }
 
-  if (nroots > 1) qsort(roots, (size_t)nroots, sizeof *roots, pre_nt_name_cmp);
+  if (nroots > 1) qsort(roots, (size_t)nroots, sizeof *roots, sp_str_ptr_cmp);
   for (;;) {
-    if (n > 1) qsort(set, (size_t)n, sizeof *set, pre_nt_name_cmp);
+    if (n > 1) qsort(set, (size_t)n, sizeof *set, sp_str_ptr_cmp);
     for (int i = 0; i < naliases; i++) aliases[i].grounded = 0;
     for (int prog = 1; prog; ) {
       prog = 0;
@@ -18255,7 +18252,7 @@ static const char **pre_nt_assigned_consts(NodeTable *nt, int n0, int *count) {
   }
   free(aliases);
 
-  if (n > 1) qsort(set, (size_t)n, sizeof *set, pre_nt_name_cmp);
+  if (n > 1) qsort(set, (size_t)n, sizeof *set, sp_str_ptr_cmp);
   *count = n;
   return set;
 }
@@ -23984,6 +23981,13 @@ int desugar_defined_sends(Compiler *c) {
   int changed = 0;
   NT_FOREACH_KIND(nt, NK_DefinedNode, d) {
     int v = nt_paren_single(nt, nt_ref(nt, d, "value"));
+    /* (`defined?((M)::A)` asks what `defined?(M::A)` does: the parentheses go before the path's names are bound) */
+    for (int q = v; nt_kind(nt, q) == NK_ConstantPathNode && nt_ref(nt, q, "parent") >= 0; q = nt_ref(nt, q, "parent")) {
+      int up = nt_ref(nt, q, "parent"), in = nt_paren_single(nt, up);
+      if (in < 0 || in == up) continue;
+      nt_node_set_ref(nt, q, "parent", in);
+      changed = 1;
+    }
     const char *nm = nt_kind(nt, v) == NK_CallNode ? nt_str(nt, v, "name") : NULL;
     int recv = nt_ref(nt, v, "receiver"), an = 0;
     nt_call_args(nt, v, &an);
@@ -24781,7 +24785,6 @@ static int dmb_has_own_super(const NodeTable *nt, int node) {
 /* The names of the methods a call may hand a block, gathered once: a call of the name which passes one, a Symbol
    or String of the name, and a `super` in a method of the name. A computed `send` or `method` may be any name. */
 typedef struct { const char **names; int n, cap, any; } DmbBlockNames;
-static int dmb_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static void dmb_block_names(const NodeTable *nt, DmbBlockNames *out) {
   for (int id = 0; id < nt->count && !out->any; id++) {
     NodeKind k = nt_kind(nt, id);
@@ -24807,13 +24810,13 @@ static void dmb_block_names(const NodeTable *nt, DmbBlockNames *out) {
     SP_VEC_ENSURE(out->names, out->cap, out->n + 1, 16);
     out->names[out->n++] = name;
   }
-  if (out->n > 1) qsort(out->names, (size_t)out->n, sizeof *out->names, dmb_name_cmp);
+  if (out->n > 1) qsort(out->names, (size_t)out->n, sizeof *out->names, sp_str_ptr_cmp);
 }
 /* Can no call hand the def named `name` a block? (a name Ruby calls itself leaves that unknown) */
 static int dmb_no_call_passes_block(const DmbBlockNames *b, const char *name) {
   if (!name || b->any || sp_streq(name, "initialize") || sp_streq(name, "each") || sp_streq(name, "method_missing"))
     return 0;
-  return !b->n || !bsearch(&name, b->names, (size_t)b->n, sizeof *b->names, dmb_name_cmp);
+  return !b->n || !bsearch(&name, b->names, (size_t)b->n, sizeof *b->names, sp_str_ptr_cmp);
 }
 /* A `define_method` block asks `block_given?` of the frame it is written in, which the method made from it does
    not see: a class body's and the top level's have no block, and neither has a def's which no call hands one. */
@@ -28589,8 +28592,11 @@ int desugar_splat_to_a(Compiler *c) {
             : t == TY_DIR ? cplan_builtin_reopen_def(c, id, "Dir", "to_a", "Dir") : -1;
     if (own == -2 || (own >= 0 && !ty_is_array(c->scopes[own].ret))) continue;
     int base = nt->count;
-    /* a File::Stat has the type of a File and no to_a: the run time tells them apart */
-    if (t == TY_IO && own < 0) {
+    /* a File::Stat has the type of a File and no to_a: the run time tells them apart, as it does an object that may
+       have no to_a yet, or no longer, which spreads as itself */
+    if ((t == TY_IO && own < 0) ||
+        (ty_is_object(t) && (cplan_conv_taken_away(c, ty_object_class(t), "to_a") ||
+                             cplan_conv_may_lack(c, id, -1, ty_object_class(t), "to_a")))) {
       int conv = fwd_new_call(nt, -1, "__splat_items", val);
       if (conv < 0) continue;
       nt_mark_builtin_call(nt, conv);
@@ -34082,6 +34088,13 @@ static int subclass_defines(Compiler *c, int ci, const char *nm) {
   return 0;
 }
 
+/* Is call id's one argument the splat of the method's own rest, `m(*a)` in `def f(*a)`? */
+static int spl_own_rest_only(Compiler *c, int id) {
+  int an = 0; const int *av = nt_call_args(c->nt, id, &an);
+  int sv = an == 1 && nt_kind(c->nt, av[0]) == NK_SplatNode ? nt_ref(c->nt, av[0], "expression") : -1;
+  return sv >= 0 && nt_kind(c->nt, sv) == NK_LocalVariableReadNode && comp_scope_rest_param_is(comp_scope_of(c, id), nt_str(c->nt, sv, "name"));
+}
+static int spl_sub_leaves_builtin(Compiler *c, int id, int k, const char *nm);
 int desugar_enumerable_via_to_a(Compiler *c) {
   NodeTable *nt = (NodeTable *)c->nt;
   int changed = 0;
@@ -34115,6 +34128,8 @@ int desugar_enumerable_via_to_a(Compiler *c) {
         call_target(c, id, ty_object_class(rt), "each", 0, NULL) < 0)
       sub = 1, rt = TY_POLY_POLY_HASH;
     if (!ty_is_hash(rt) && rt != TY_RANGE) continue;
+    /* (`each_slice(*a, &b)`, spread first: its arm with no block is the Enumerator over the object) */
+    if (sub && spl_own_rest_only(c, id) && spl_sub_leaves_builtin(c, id, ty_object_class(comp_ntype(c, recv)), nm)) continue;
     if (how == 3 && (!sub || nt_kind(nt, nt_ref(nt, id, "block")) != NK_BlockArgumentNode ||
                      (sp_streq(nm, "each_with_index") && nt_ref(nt, id, "arguments") >= 0))) continue;
     /* a run grouping with a block over a Range reads the Range as the
@@ -41604,9 +41619,6 @@ static int md_in_other_class(Compiler *c, const int *par, int id) {
    prepend of another class, sorted: noted in one pass, so that each module
    with a to_a or to_ary is one lookup. */
 typedef struct { const char **names; int n, built, const_get; } MdUsed;
-static int md_name_cmp(const void *a, const void *b) {
-  return strcmp(*(const char *const *)a, *(const char *const *)b);
-}
 static void md_note_used(Compiler *c, const int *par, MdUsed *u) {
   const NodeTable *nt = c->nt;
   u->built = 1;
@@ -41632,7 +41644,7 @@ static void md_note_used(Compiler *c, const int *par, MdUsed *u) {
       u->names[u->n++] = n;
     }
   }
-  if (u->n) qsort(u->names, (size_t)u->n, sizeof *u->names, md_name_cmp);
+  if (u->n) qsort(u->names, (size_t)u->n, sizeof *u->names, sp_str_ptr_cmp);
 }
 /* Is module ci only ever named by an include or a prepend of another class? */
 static int md_module_elsewhere(Compiler *c, const int *par, int ci, MdUsed *u) {
@@ -41641,7 +41653,7 @@ static int md_module_elsewhere(Compiler *c, const int *par, int ci, MdUsed *u) {
   for (const char *p; mn && (p = strstr(mn, "__")) && p[2];) mn = p + 2;
   if (!u->built) md_note_used(c, par, u);
   if (u->const_get) return 0;
-  return !mn || !u->n || !bsearch(&mn, u->names, (size_t)u->n, sizeof *u->names, md_name_cmp);
+  return !mn || !u->n || !bsearch(&mn, u->names, (size_t)u->n, sizeof *u->names, sp_str_ptr_cmp);
 }
 /* May a MatchData's to_ary or to_a be other than the builtin's? A def of one
    of the names (or method_missing) in a module, a singleton, MatchData, or
@@ -47139,6 +47151,11 @@ static const char *spl_alias_fwd_class(Compiler *c, int k, const char *nm) {
   if (!cls && !comp_ary_is_time(c, k) && !comp_ary_is_range(c, k)) cls = "Array";
   return cls;
 }
+/* Is call id of nm on an instance of class k, a subclass of Array, Hash or String, the builtin's own, in k and in each
+   class below it? */
+static int spl_sub_leaves_builtin(Compiler *c, int id, int k, const char *nm) {
+  return k >= 0 && comp_ary_root(c, k) >= 0 && comp_arysub_name_is_array(c, id, k, nm) && !comp_subclass_answers(c, k, nm);
+}
 /* `Time.new(*six, "+09:00")`, `Time.new(2001, *rest)`: a splat beside other arguments is the one splat of the list
    they make, `Time.new(*[*six, "+09:00"])`, which the count then lays out. The keywords stay after it. 1 when made. */
 static int spl_time_new_one_list(Compiler *c, int id) {
@@ -47226,9 +47243,9 @@ int desugar_builtin_splat_forward(Compiler *c) {
                     : rt == TY_RANGE || rt == TY_FLOAT_RANGE || rt == TY_STR_RANGE ? "Range"
                     : ty_is_object(rt) && comp_ary_is_time(c, ty_object_class(rt)) &&
                       cplan_builtin_call(c, id) ? "Time"
-                    /* (a builtin alias's forwarder in a subclass of Array, Hash or
-                       String, `def sl(*a, &b) = slice(*a, &b)`: the builtin's) */
-                    : ty_is_object(rt) && nt_int(nt, id, "alias_fwd", 0) ? spl_alias_fwd_class(c, ty_object_class(rt), nm)
+                    /* (an instance of a subclass of Array, Hash or String, of a name it leaves to the builtin, as a
+                       builtin alias's forwarder there, `def sl(*a, &b) = slice(*a, &b)`, always does) */
+                    : ty_is_object(rt) && (nt_int(nt, id, "alias_fwd", 0) || spl_sub_leaves_builtin(c, id, ty_object_class(rt), nm)) ? spl_alias_fwd_class(c, ty_object_class(rt), nm)
                     : NULL;
     /* CRuby's own counts (builtin_arity.inc, dumped from ruby itself); Time.new's,
        which it does not list, as CRuby's message gives them */
@@ -48378,10 +48395,6 @@ static int poly_recv_cmethod_answers(Compiler *c, int id, const char *qn) {
   }
   return 0;
 }
-static int des_int_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 static struct {
   const NodeTable *nt;
   int count, nenum;
@@ -48616,7 +48629,7 @@ static void bec_cache_sync(Compiler *c, NodeTable *nt, int n0) {
     }
   }
   if (bec_cache.ncalls > 1) {
-    qsort(bec_cache.calls, (size_t)bec_cache.ncalls, sizeof(int), des_int_cmp);
+    qsort(bec_cache.calls, (size_t)bec_cache.ncalls, sizeof(int), sp_int_cmp);
     int out = 0;
     for (int i = 0; i < bec_cache.ncalls; i++)
       if (i == 0 || bec_cache.calls[i] != bec_cache.calls[i - 1])
@@ -56624,12 +56637,6 @@ int desugar_builtin_alias_calls(Compiler *c) {
       nt_node_set_int(nt, id, "alias_call_recv", recv);
     }
     nt_node_set_str(nt, id, "name", sp_xstrdup(od));
-    /* a splat the expansion left whole under the alias's name (it is no
-       builtin's) spreads now, as the builtin's own call does: unspread, the
-       builtin took the Array as its one argument (`h.get(*[:a])` looked up
-       the key [:a]) */
-    { int an = 0; const int *av = nt_call_args(nt, id, &an);
-      if (nt_argv_has_splat(nt, av, an)) expand_static_splat_args(c, id, id + 1); }
     /* a receiverless one is self's (the subclass rewrite gave the bare
        calls their self before this ran), and no longer a bare identifier */
     if (recv < 0) {
@@ -56643,9 +56650,11 @@ int desugar_builtin_alias_calls(Compiler *c) {
         c->nscope[sf] = c->nscope[id];
       }
     }
-    /* a splat the call passes is the builtin's now: it dispatches on the
-       length as the builtin's own call does (`d.sl(*a)`, sl an alias of
-       slice, took the one-argument read for every count) */
+    /* a splat the call passes is the builtin's now, and was left whole
+       under the alias's name: it dispatches on the length as the builtin's
+       own call does, once its self is written (`d.sl(*a)`, sl an alias of
+       slice, took the one-argument read for every count, and
+       `h.get(*[:a])` looked up the key [:a]) */
     {
       int sac = 0; const int *sav = nt_call_args(nt, id, &sac);
       if (nt_argv_has_splat(nt, sav, sac)) expand_static_splat_args(c, id, id + 1);
@@ -57072,9 +57081,8 @@ typedef struct {
   unsigned char *file; int nfile;   /* per file: 0 not followed, 1 being followed, 2 runs nothing, 3 runs code */
   const char **autos; int nautos;   /* the names of the autoloads whose load may raise a LoadError */
 } LerrCx;
-static int lerr_str_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static int lerr_has(const char *const *v, int n, const char *x) {
-  return x && n > 0 && bsearch(&x, v, (size_t)n, sizeof *v, lerr_str_cmp) != NULL;
+  return x && n > 0 && bsearch(&x, v, (size_t)n, sizeof *v, sp_str_ptr_cmp) != NULL;
 }
 static void lerr_push(const char ***v, int *n, int *cap, const char *x) {
   if (!x) return;
@@ -57303,10 +57311,10 @@ int desugar_dead_load_error_rescue(Compiler *c) {
   int acap = 0;
   NT_FOREACH_KIND(nt, NK_LoadNode, ld)
     if (prog_autoload_may_raise_load_error(c, ld)) lerr_push(&cx.autos, &cx.nautos, &acap, nt_str(nt, ld, "au_name"));
-  if (cx.nautos) qsort(cx.autos, (size_t)cx.nautos, sizeof *cx.autos, lerr_str_cmp);
+  if (cx.nautos) qsort(cx.autos, (size_t)cx.nautos, sizeof *cx.autos, sp_str_ptr_cmp);
   if (hook_named) cx.nh = -1;
-  if (cx.nnames) qsort(cx.names, (size_t)cx.nnames, sizeof *cx.names, lerr_str_cmp);
-  if (cx.nconsts) qsort(cx.consts, (size_t)cx.nconsts, sizeof *cx.consts, lerr_str_cmp);
+  if (cx.nnames) qsort(cx.names, (size_t)cx.nnames, sizeof *cx.names, sp_str_ptr_cmp);
+  if (cx.nconsts) qsort(cx.consts, (size_t)cx.nconsts, sizeof *cx.consts, sp_str_ptr_cmp);
   cx.nfile = nt_nroots(nt);
   cx.file = calloc((size_t)cx.nfile + 1, 1);
   NT_FOREACH_KIND(nt, NK_BeginNode, id) {
@@ -63394,6 +63402,8 @@ int desugar_self_eval_block_args(Compiler *c) {
         unsupported_feature_collect(c, id, msg);
       }
     }
+    /* (ie_class: the call was a class_eval; a host's Proc is told, ie_bind_fn) */
+    if (cls) nt_node_set_int(nt, id, "ie_class", 1);
     if (cls) nt_node_set_str(nt, id, "name", is_class_exec_name(nm) ? "instance_exec" : "instance_eval");
     changed = 1;
   }
@@ -63597,6 +63607,7 @@ static void cvce_guard_ahead(Compiler *c, NodeTable *nt, int id, const char *to,
   int call = fwd_new_node_like(nt, id, "CallNode");
   fwd_move_call(c, id, call, "ParenthesesNode");
   nt_node_set_str(nt, call, "name", to);
+  nt_node_set_int(nt, call, "ie_class", 1);   /* (the call was a class_eval: ie_bind_fn) */
   if (!shared) nt_node_set_int(nt, call, "ie_on_module", 1);   /* (the test ahead of it: ie_untraced_site) */
   int body[CVCE_PRE + 2], nb = 0;
   for (int i = 0; i < npre; i++) body[nb++] = pre[i];
@@ -63623,6 +63634,7 @@ static int cvce_args_inert(const NodeTable *nt, int id) {
 static void cvce_rename(NodeTable *nt, int id, const char *to) {
   nt_node_set_str(nt, id, "cvce_name", nt_str(nt, id, "name"));
   nt_node_set_str(nt, id, "name", to);
+  nt_node_set_int(nt, id, "ie_class", 1);   /* (the call was a class_eval: ie_bind_fn) */
 }
 /* A receiver typed as a class value when its call was renamed may be boxed since (a parameter another call hands an
    Integer): the call takes its own name back, for the rewrite to put the Module test ahead of it. */
@@ -63670,10 +63682,6 @@ static int cvce_block_arg(Compiler *c, NodeTable *nt, int id, const char *to, Ty
   cvce_guard_ahead(c, nt, id, to, shared, w, nw);
   return 1;
 }
-static int cvce_cmp_int(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 /* May a method of the program's own be the one a call of nm on a value of type rt, or its rewrite to the name `to`,
    runs? (the rewrite runs on a Module alone: a boxed value is tested ahead of it) */
 static int cvce_own_eval(const NodeTable *nt, int n0, const char *nm, const char *to, TyKind rt, EvalDefs *own) {
@@ -63702,7 +63710,7 @@ int desugar_class_value_class_eval(Compiler *c) {
       }
       cands[nc++] = id;
     }
-  if (nc > 1) qsort(cands, (size_t)nc, sizeof(int), cvce_cmp_int);
+  if (nc > 1) qsort(cands, (size_t)nc, sizeof(int), sp_int_cmp);
   for (int ci = 0; ci < nc; ci++) {
     int id = cands[ci];
     if (nt_kind(nt, id) != NK_CallNode) continue;
@@ -65723,7 +65731,11 @@ static int scg_held_nowhere(Compiler *c, const NodeTable *nt, const int *parent,
 }
 
 static int scg_stmts_define(const NodeTable *nt, int body, const char *cname, int depth, ANameHash *out);
+/* (or a path written elsewhere, `B::X = 1`: scg_note_path_writes) */
 static int scg_body_defines(const NodeTable *nt, int cls, const char *cname) {
+  const char *out = nt_str(nt, cls, "scg_paths"), *at = out ? strstr(out, cname) : NULL;
+  for (size_t l = strlen(cname); at; at = strstr(at + 1, cname))
+    if ((at == out || at[-1] == ' ') && (at[l] == ' ' || !at[l])) return 1;
   return scg_stmts_define(nt, class_def_body(nt, cls), cname, 0, NULL);
 }
 static int scg_stmts_define(const NodeTable *nt, int body, const char *cname, int depth, ANameHash *out) {
@@ -66508,9 +66520,37 @@ static int scg_mixed_outside(const NodeTable *nt, const int *parent, const ScgQu
   return scg_mixed_outside(nt, parent, q, f, scg_qual_super(nt, parent, q, g), seen);
 }
 
-static void scg_facts_build(const NodeTable *nt, const int *parent, int n0, ScgQual *q, ScgFacts *f) {
+/* The constants a path writes from outside a body (`B::X = 1`): the class or module's own like the ones its bodies
+   define, noted on one of its bodies. When the write runs is not known, so each stays a name the run may set
+   (ScgFacts.touched). */
+static void scg_note_path_writes(NodeTable *nt, const int *parent, int n0, ScgQual *q, ScgFacts *f) {
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
+    if (id >= n0) break;
+    int t = nt_ref(nt, id, "target"), par = t >= 0 ? nt_ref(nt, t, "parent") : -1;
+    const char *x = par >= 0 ? nt_str(nt, t, "name") : NULL;
+    if (!x || !nt_is_const_ref_kind(nt_kind(nt, par))) continue;
+    int g = scg_qual_resolve(nt, parent, q, inh_scope_of(nt, parent, id), par);
+    if (g < 0) continue;
+    char key[32];
+    snprintf(key, sizeof key, "%d", g);
+    if (scg_pair_get(&q->def, key, x)) continue;
+    int m = q->head[g];
+    const char *was = nt_str(nt, m, "scg_paths"), *seg = scg_const_name(nt, nt_ref(nt, m, "constant_path"));
+    size_t cap = (was ? strlen(was) : 0) + strlen(x) + 2;
+    char *all = sp_xmalloc(cap);
+    snprintf(all, cap, "%s%s%s", was ? was : "", was ? " " : "", x);
+    nt_node_set_str(nt, m, "scg_paths", all);
+    free(all);
+    scg_lists_add(&f->ix.defs, x, m);
+    if (seg) scg_pair_put(&f->ix.seg_def, seg, x, 1);
+    scg_pair_put(&q->def, key, x, m + 1);
+  }
+}
+
+static void scg_facts_build(NodeTable *nt, const int *parent, int n0, ScgQual *q, ScgFacts *f) {
   f->built = 1;
   scg_index_build(nt, parent, n0, q, f);
+  scg_note_path_writes(nt, parent, n0, q, f);
   f->mixed = sp_xcalloc((size_t)(q->names.n > 0 ? q->names.n : 1), 1);
   for (int id = 0; id < n0; id++) {
     NodeKind wk = nt_kind(nt, id);
@@ -66698,6 +66738,435 @@ static const char *scg_unsure_path(const NodeTable *nt, const int *parent, const
   if (q->grp[m] < 0) return NULL;
   for (int x = q->head[q->grp[m]]; x >= 0; x = q->next[x]) if (scg_body_defines_plainly(nt, parent, x, cname)) return NULL;
   return scg_holders(nt, parent, q, q->grp[m], cname, seen, buf, cap) == 1 ? buf : NULL;
+}
+/* ---- `m::X = v` with m a value --------------------------------------------
+   Which class's X the write is to is known where it runs. The write was one
+   to whatever constant had the name X, so `m::X = 3` with m the class B gave
+   C its X, and A one it does not have. It becomes a write of each class and
+   module of the program under the test that m is it:
+
+     (__cw_m = m; __cw_v = v
+      if !__cw_m.is_a?(Module) then raise TypeError, "#{__cw_m.inspect} is not a class/module"
+      elsif defined?(::A) && __cw_m.equal?(::A) then ::A::X = __cw_v
+      elsif ...
+      else (held aside, vpw_aside) end
+      __cw_v)
+
+   so each class has the constant only where its write ran. (A method holds no
+   such write: Ruby's syntax has none there.) */
+#define VPW_ASIDE "SpinelPathConst"
+enum { VPW_ARMS = 1024 };   /* (a class past them is held aside too) */
+static int vpw_path(NodeTable *nt, int like, const char *qn) {
+  const char *l = NULL;
+  for (const char *p = qn; (p = strstr(p, "::")) != NULL; p += 2) l = p;
+  if (l) {
+    char from[600];
+    if (snprintf(from, sizeof from, "%.*s", (int)(l - qn), qn) >= (int)sizeof from) return -1;
+    return scg_path_node(nt, like, from, l + 2);
+  }
+  int k = fwd_new_node_like(nt, like, "ConstantPathNode");
+  nt_node_set_str(nt, k, "name", qn);
+  return k;
+}
+static int vpw_read(NodeTable *nt, int like, const char *lv) {
+  int r = fwd_new_node_like(nt, like, "LocalVariableReadNode");
+  nt_node_set_str(nt, r, "name", lv);
+  return r;
+}
+static int vpw_write(NodeTable *nt, int like, const char *lv, int v) {
+  int w = fwd_new_node_like(nt, like, "LocalVariableWriteNode");
+  nt_node_set_str(nt, w, "name", lv);
+  nt_node_set_ref(nt, w, "value", v);
+  return w;
+}
+static int vpw_stmts(NodeTable *nt, int like, const int *v, int n) {
+  int s = fwd_new_node_like(nt, like, "StatementsNode");
+  nt_node_set_arr(nt, s, "body", v, n);
+  return s;
+}
+static int vpw_raise(NodeTable *nt, int like, const char *cls, int msg) {
+  int r = fwd_new_node_like(nt, like, "CallNode"), a = fwd_new_node_like(nt, like, "ArgumentsNode");
+  int av[2] = { vpw_path(nt, like, cls), msg };
+  nt_node_set_arr(nt, a, "arguments", av, 2);
+  nt_node_set_str(nt, r, "name", "raise");
+  nt_node_set_ref(nt, r, "arguments", a);
+  return r;
+}
+static int vpw_if(NodeTable *nt, int like, int pred, int then_, int els) {
+  int f = fwd_new_node_like(nt, like, "IfNode"), e = fwd_new_node_like(nt, like, "ElseNode");
+  nt_node_set_ref(nt, f, "predicate", pred);
+  nt_node_set_ref(nt, f, "statements", vpw_stmts(nt, like, &then_, 1));
+  nt_node_set_ref(nt, e, "statements", vpw_stmts(nt, like, &els, 1));
+  nt_node_set_ref(nt, f, "subsequent", e);
+  return f;
+}
+/* the parent of a write's target, or of a target of a multiple assignment, that is a value: -1 for a constant's path,
+   and for self, the class whose body the write stands in */
+static int vpw_value_parent(const NodeTable *nt, int target) {
+  int par = target >= 0 && (nt_kind(nt, target) == NK_ConstantPathNode || nt_kind(nt, target) == NK_ConstantPathTargetNode)
+            ? nt_ref(nt, target, "parent") : -1;
+  int root = par;
+  while (root >= 0 && nt_kind(nt, root) == NK_ConstantPathNode) root = nt_ref(nt, root, "parent");
+  if (root < 0 || nt_kind(nt, root) == NK_ConstantReadNode) return -1;
+  if (nt_kind(nt, root) == NK_SelfNode) return -1;
+  return par;
+}
+/* the write of class qn's X where m is it, else tail: v is the value's local; over: X there is a class of the program's, whose reads name it. Object's is the top level's own (`X = v` there with top, `::X = v` in a class body). */
+static int vpw_arm(NodeTable *nt, int like, int top, const char *qn, const char *x, const char *m, const char *v, int over, int tail) {
+  int is = fwd_new_call(nt, vpw_read(nt, like, m), "equal?", vpw_path(nt, like, qn)), ask = is;
+  int obj = sp_streq(qn, "Object"), bare = obj && top;
+  if (over) {
+    char msg[600];
+    snprintf(msg, sizeof msg, "a write over the class or module %s%s%s through a value is not supported", obj ? "" : qn, obj ? "" : "::", x);
+    return vpw_if(nt, like, fwd_new_call(nt, vpw_read(nt, like, m), "equal?", vpw_path(nt, like, qn)),
+                  vpw_raise(nt, like, "NotImplementedError", nt_new_frozen_str_like(nt, like, msg)), tail);
+  }
+  int w = fwd_new_node_like(nt, like, bare ? "ConstantWriteNode" : "ConstantPathWriteNode");
+  if (!obj) {
+    int there = fwd_new_node_like(nt, like, "DefinedNode");
+    nt_node_set_ref(nt, there, "value", vpw_path(nt, like, qn));
+    ask = fwd_new_node_like(nt, like, "AndNode");
+    nt_node_set_ref(nt, ask, "left", there);
+    nt_node_set_ref(nt, ask, "right", is);
+  }
+  if (bare) nt_node_set_str(nt, w, "name", x);
+  else nt_node_set_ref(nt, w, "target", obj ? vpw_path(nt, like, x) : scg_path_node(nt, like, qn, x));
+  nt_node_set_ref(nt, w, "value", vpw_read(nt, like, v));
+  return vpw_if(nt, like, ask, w, tail);
+}
+/* the names and, in step, the first node that opens each (-1: at none that is asked) */
+typedef struct { ANameHash names; int *first; int cap; ANameHash aside; } VpwClasses;
+static void vpw_class_add(VpwClasses *l, const char *name, int first) {
+  if (anh_has(&l->names, name)) return;
+  SP_VEC_ENSURE(l->first, l->cap, l->names.n + 1, 16);
+  l->first[l->names.n] = first;
+  anh_add(&l->names, sp_xstrdup(name));
+}
+/* the full names (the caller's to free) of the classes and modules a value may be, each once: the written ones, one a constant holds the
+   maker of (`S = Struct.new(:a)`), and Object where the program names it */
+static void vpw_classes(const NodeTable *nt, const int *parent, int n0, VpwClasses *out) {
+  ScgQual q;
+  scg_qual_build(nt, parent, n0, &q);
+  for (int g = 0; g < q.names.n; g++) {
+    int own = 0;   /* (a class builtins/ defines alone is not the program's to give a constant) */
+    for (int d = q.head[g]; d >= 0 && !own; d = q.next[d]) own = !nt_int(nt, d, "node_bi", 0);
+    const char *qn = q.qn[q.head[g]];
+    if (own && qn && !strstr(qn, "__spinel")) vpw_class_add(out, qn, q.head[g]);
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantWriteNode, id) {
+    if (id >= n0) break;
+    int val = nt_ref(nt, id, "value"), r = val >= 0 && nt_kind(nt, val) == NK_CallNode ? nt_ref(nt, val, "receiver") : -1;
+    const char *nm = nt_str(nt, id, "name");
+    if (!nm || r < 0 || nt_int(nt, id, "node_bi", 0) || !nt_is_const_ref_kind(nt_kind(nt, r)) || !nt_str(nt, r, "name") ||
+        !is_class_builder(nt_str(nt, r, "name"), nt_str(nt, val, "name"))) continue;
+    int sc = inh_scope_of(nt, parent, id);
+    char full[600];
+    snprintf(full, sizeof full, "%s%s%s", sc >= 0 && q.qn[sc] ? q.qn[sc] : "", sc >= 0 && q.qn[sc] ? "::" : "", nm);
+    if (!strstr(full, "__spinel")) vpw_class_add(out, full, id);
+  }
+  NT_FOREACH_KIND(nt, NK_ConstantReadNode, id)
+    if (id < n0 && nt_str(nt, id, "name") && sp_streq(nt_str(nt, id, "name"), "Object")) vpw_class_add(out, "Object", -1);
+  scg_qual_free(&q, n0);
+}
+/* The write for a class or module no arm names, a builtin or one without a constant: X's value for each such class
+   is held in a table of the compiler's module, which a read through a value asks last (emit_const_aside_test). X
+   itself there is the slot the read takes the value through, and X_sp_on the class the last write was on:
+     module SpinelPathConst; X_sp_of = {nil => nil, 0 => ""}; end
+     ::SpinelPathConst::X_sp_on = __cw_m
+     ::SpinelPathConst::X = __cw_v
+     ::SpinelPathConst::X_sp_of[__cw_m] = __cw_v */
+static int vpw_aside_write(NodeTable *nt, int like, const char *x, const char *tail, int v) {
+  char full[300];
+  snprintf(full, sizeof full, "%s%s", x, tail);
+  int w = fwd_new_node_like(nt, like, "ConstantPathWriteNode");
+  nt_node_set_ref(nt, w, "target", scg_path_node(nt, like, VPW_ASIDE, full));
+  nt_node_set_ref(nt, w, "value", v);
+  return w;
+}
+static int vpw_aside(NodeTable *nt, int like, const char *x, const char *m, const char *v) {
+  char of[300];
+  snprintf(of, sizeof of, "%s_sp_of", x);
+  int put = fwd_new_call(nt, scg_path_node(nt, like, VPW_ASIDE, of), "[]=", vpw_read(nt, like, m)), an = 0;
+  int args = nt_ref(nt, put, "arguments");
+  int kv[2] = { nt_arr(nt, args, "arguments", &an)[0], vpw_read(nt, like, v) };
+  nt_node_set_arr(nt, args, "arguments", kv, 2);
+  nt_mark_builtin_call(nt, put);
+  int st[4] = { vpw_aside_write(nt, like, x, "_sp_on", vpw_read(nt, like, m)), vpw_aside_write(nt, like, x, "", vpw_read(nt, like, v)),
+                put, fwd_new_node_like(nt, like, "NilNode") };   /* (a write is a statement only) */
+  int p = fwd_new_node_like(nt, like, "ParenthesesNode");
+  nt_node_set_ref(nt, p, "body", vpw_stmts(nt, like, st, 4));
+  return p;
+}
+/* its module, ahead of the program's statements, with a table for each constant */
+static void vpw_aside_module(NodeTable *nt, const ANameHash *xs) {
+  int st = nt_ref(nt, nt->root_id, "statements"), n = 0;
+  const int *b = nt_arr(nt, st, "body", &n);
+  if (n < 1 || !xs->n) return;
+  int like = b[0], *w = sp_xmalloc(sizeof(int) * (size_t)xs->n);
+  for (int i = 0; i < xs->n; i++) {
+    char of[300];
+    snprintf(of, sizeof of, "%s_sp_of", xs->key[i]);
+    int zero = fwd_new_node_like(nt, like, "IntegerNode"), h = fwd_new_node_like(nt, like, "HashNode"), kv[2];
+    nt_node_set_int(nt, zero, "value", 0);
+    for (int k = 0; k < 2; k++) {
+      kv[k] = fwd_new_node_like(nt, like, "AssocNode");
+      nt_node_set_ref(nt, kv[k], "key", k ? zero : fwd_new_node_like(nt, like, "NilNode"));
+      nt_node_set_ref(nt, kv[k], "value", k ? nt_new_frozen_str_like(nt, like, "") : fwd_new_node_like(nt, like, "NilNode"));
+    }
+    nt_node_set_arr(nt, h, "elements", kv, 2);
+    w[i] = fwd_new_node_like(nt, like, "ConstantWriteNode");
+    nt_node_set_str(nt, w[i], "name", of);
+    nt_node_set_ref(nt, w[i], "value", h);
+  }
+  int m = fwd_new_node_like(nt, like, "ModuleNode"), cp = fwd_new_node_like(nt, like, "ConstantReadNode");
+  nt_node_set_str(nt, cp, "name", VPW_ASIDE);
+  nt_node_set_str(nt, m, "name", VPW_ASIDE);
+  nt_node_set_ref(nt, m, "constant_path", cp);
+  nt_node_set_ref(nt, m, "body", vpw_stmts(nt, like, w, xs->n));
+  nt_node_set_int(nt, m, "node_bi", 1);
+  int *nb = sp_xmalloc(sizeof(int) * (size_t)(n + 1));
+  nb[0] = m;
+  memcpy(nb + 1, nt_arr(nt, st, "body", &n), sizeof(int) * (size_t)n);
+  nt_node_set_arr(nt, st, "body", nb, n + 1);
+  free(nb);
+  free(w);
+}
+/* the end of write id's own statement list on the program's one straight run, else -1: a class first opened after
+   it, in the same file, is not there yet when it runs */
+static int vpw_straight(const NodeTable *nt, const int *parent, int id) {
+  for (int p = parent[id]; p >= 0; p = parent[p]) {
+    NodeKind k = nt_kind(nt, p);
+    if (k == NK_ProgramNode) return id;
+    if (k != NK_StatementsNode && k != NK_IfNode && k != NK_UnlessNode && k != NK_ElseNode && k != NK_BeginNode &&
+        k != NK_ParenthesesNode) return -1;
+  }
+  return -1;
+}
+static int vpw_arms(NodeTable *nt, int like, int top, int straight, VpwClasses *cls, const char *x, const char *m, const char *v) {
+  int mod = vpw_path(nt, like, "Module");
+  if (!anh_has(&cls->aside, x)) anh_add(&cls->aside, nt_str(nt, nt_new_frozen_str_like(nt, like, x), "content"));
+  int tail = vpw_aside(nt, like, x, m, v);
+  for (int g = (cls->names.n < VPW_ARMS ? cls->names.n : VPW_ARMS) - 1; g >= 0; g--) {
+    int d = cls->first[g];
+    if (straight >= 0 && d > straight && nt_int(nt, d, "node_file", 0) == nt_int(nt, straight, "node_file", 0)) continue;
+    const char *qn = cls->names.key[g];
+    char full[600];
+    snprintf(full, sizeof full, "%s%s%s", sp_streq(qn, "Object") ? "" : qn, sp_streq(qn, "Object") ? "" : "::", x);
+    tail = vpw_arm(nt, like, top, qn, x, m, v, anh_has(&cls->names, full), tail);
+  }
+  int not_mod = fwd_new_call(nt, fwd_new_call(nt, vpw_read(nt, like, m), "is_a?", mod), "!", -1);
+  int insp = fwd_new_call(nt, vpw_read(nt, like, m), "inspect", -1);
+  int text = fwd_new_call(nt, insp, "+", nt_new_frozen_str_like(nt, like, " is not a class/module"));
+  return vpw_if(nt, like, not_mod, vpw_raise(nt, like, "TypeError", text), tail);
+}
+/* A multiple assignment whose value is used, `r = (m::X, n = 1, 2)`: `(__cw_r = (...); __cw_r)` in its place, the
+   first statement noted as the one the writes follow. */
+static void vpw_hold_multi(NodeTable *nt, int mw) {
+  static const char *const sides[] = { "lefts", "rights" };
+  char r[48];
+  snprintf(r, sizeof r, "__cw_r%d", mw);
+  int in = fwd_new_node_like(nt, mw, "MultiWriteNode");
+  for (int k = 0; k < 2; k++) {
+    int n = 0; const int *a = nt_arr(nt, mw, sides[k], &n);
+    int *t = sp_xmalloc(sizeof(int) * (size_t)(n > 0 ? n : 1));
+    for (int i = 0; i < n; i++) t[i] = a[i];
+    nt_node_set_arr(nt, in, sides[k], t, n);
+    free(t);
+  }
+  nt_node_set_ref(nt, in, "rest", nt_ref(nt, mw, "rest"));
+  nt_node_set_ref(nt, in, "value", nt_ref(nt, mw, "value"));
+  int st[2] = { vpw_write(nt, mw, r, in), vpw_read(nt, mw, r) };
+  int body = vpw_stmts(nt, mw, st, 2);
+  int file = (int)nt_int(nt, mw, "node_file", 0), line = (int)nt_int(nt, mw, "node_line", 0);
+  nt_node_reset(nt, mw, "ParenthesesNode");
+  nt_node_set_int(nt, mw, "node_file", file);
+  nt_node_set_int(nt, mw, "node_line", line);
+  nt_node_set_ref(nt, mw, "body", body);
+  nt_node_set_ref(nt, mw, "vpw_at", st[0]);
+}
+/* the targets of a multiple assignment, each once, in the order it stores them: -> their count */
+static int vpw_flat(const NodeTable *nt, int t, int **out, int n, int *cap) {
+  NodeKind k = nt_kind(nt, t);
+  if (k == NK_SplatNode) return nt_ref(nt, t, "expression") >= 0 ? vpw_flat(nt, nt_ref(nt, t, "expression"), out, n, cap) : n;
+  if (k == NK_ImplicitRestNode) return n;
+  if (k == NK_MultiWriteNode || k == NK_MultiTargetNode) {
+    int ln = 0, rn = 0, rest = nt_ref(nt, t, "rest");
+    const int *l = nt_arr(nt, t, "lefts", &ln), *r = nt_arr(nt, t, "rights", &rn);
+    for (int i = 0; i < ln; i++) n = vpw_flat(nt, l[i], out, n, cap);
+    if (rest >= 0) n = vpw_flat(nt, rest, out, n, cap);
+    for (int i = 0; i < rn; i++) n = vpw_flat(nt, r[i], out, n, cap);
+    return n;
+  }
+  SP_VEC_ENSURE(*out, *cap, n + 1, 8);
+  (*out)[n] = t;
+  return n + 1;
+}
+/* Is a target's receiver or index the same wherever it is read (2), or until something is stored (1)? */
+static int vpw_part_plain(const NodeTable *nt, int v) {
+  switch (nt_kind(nt, v)) {
+  case NK_SelfNode: case NK_NilNode: case NK_TrueNode: case NK_FalseNode: case NK_IntegerNode: case NK_FloatNode:
+  case NK_SymbolNode: case NK_StringNode: case NK_ConstantReadNode: return 2;
+  case NK_LocalVariableReadNode: case NK_InstanceVariableReadNode: return 1;
+  default: return 0;
+  }
+}
+typedef struct { int *v, n, cap; } VpwList;
+static void vpw_push(VpwList *l, int x) {
+  SP_VEC_ENSURE(l->v, l->cap, l->n + 1, 8);
+  l->v[l->n++] = x;
+}
+/* the receiver or an index v of a target, read ahead into a local: -> the read of it */
+static int vpw_hold_part(NodeTable *nt, int v, VpwList *holds) {
+  char p[48];
+  snprintf(p, sizeof p, "__cw_p%d", v);
+  vpw_push(holds, vpw_write(nt, v, p, v));
+  return vpw_read(nt, v, p);
+}
+static void vpw_hold_parts(NodeTable *nt, int t, VpwList *holds) {
+  if (nt_kind(nt, t) != NK_IndexTargetNode && nt_kind(nt, t) != NK_CallTargetNode) return;
+  int r = nt_ref(nt, t, "receiver"), args = nt_kind(nt, t) == NK_IndexTargetNode ? nt_ref(nt, t, "arguments") : -1, an = 0;
+  if (r >= 0 && vpw_part_plain(nt, r) < 2) nt_node_set_ref(nt, t, "receiver", vpw_hold_part(nt, r, holds));
+  const int *a = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+  if (an < 1) return;
+  int *w = sp_xmalloc(sizeof(int) * (size_t)an);
+  memcpy(w, a, sizeof(int) * (size_t)an);
+  for (int i = 0; i < an; i++) {
+    int x = nt_kind(nt, w[i]) == NK_SplatNode ? nt_ref(nt, w[i], "expression") : -1;
+    if (x >= 0) nt_node_set_ref(nt, w[i], "expression", vpw_hold_part(nt, x, holds));
+    else if (nt_kind(nt, w[i]) != NK_SplatNode && nt_kind(nt, w[i]) != NK_KeywordHashNode && vpw_part_plain(nt, w[i]) < 2)
+      w[i] = vpw_hold_part(nt, w[i], holds);
+  }
+  nt_node_set_arr(nt, args, "arguments", w, an);
+  free(w);
+}
+/* target t's own store of local v: `t = v`, or `t, = [v]` for one that is no local, whose target keeps its rules */
+static int vpw_store(NodeTable *nt, int t, const char *v) {
+  if (nt_kind(nt, t) == NK_LocalVariableTargetNode) {
+    int w = vpw_write(nt, t, nt_str(nt, t, "name"), vpw_read(nt, t, v));
+    nt_node_set_int(nt, w, "depth", nt_int(nt, t, "depth", 0));
+    return w;
+  }
+  int w = fwd_new_node_like(nt, t, "MultiWriteNode"), a = fwd_new_node_like(nt, t, "ArrayNode");
+  int own = nt_clone_subtree(nt, t), rd = vpw_read(nt, t, v);
+  nt_node_set_arr(nt, a, "elements", &rd, 1);
+  nt_node_set_arr(nt, w, "lefts", &own, 1);
+  nt_node_set_arr(nt, w, "rights", NULL, 0);
+  nt_node_set_ref(nt, w, "rest", -1);
+  nt_node_set_ref(nt, w, "value", a);
+  return w;
+}
+/* The targets under top, one of them `m::X` at least: what each is a part of (m, a receiver, an index) is read into a
+   local first, left to right, and the stores from the first `m::X` on follow the assignment in their order, so one
+   that raises leaves the later ones undone. */
+static void vpw_targets(NodeTable *nt, const int *parent, int top, int st, int at, VpwClasses *cls) {
+  int *t = NULL, cap = 0, n = vpw_flat(nt, top, &t, 0, &cap), runs = 0, seen = 0;
+  VpwList holds = {0}, stores = {0};
+  for (int i = 0; i < n; i++) {
+    int m = vpw_value_parent(nt, t[i]), r = nt_kind(nt, t[i]) == NK_IndexTargetNode || nt_kind(nt, t[i]) == NK_CallTargetNode
+                                            ? nt_ref(nt, t[i], "receiver") : -1, an = 0;
+    int args = nt_kind(nt, t[i]) == NK_IndexTargetNode ? nt_ref(nt, t[i], "arguments") : -1;
+    const int *a = args >= 0 ? nt_arr(nt, args, "arguments", &an) : NULL;
+    if ((m >= 0 && !vpw_part_plain(nt, m)) || (r >= 0 && !vpw_part_plain(nt, r))) runs = 1;
+    for (int k = 0; k < an; k++) if (!vpw_part_plain(nt, a[k])) runs = 1;
+  }
+  for (int i = 0; i < n; i++) {
+    int id = t[i], par = vpw_value_parent(nt, id);
+    char x[256], m[48], v[48];
+    snprintf(m, sizeof m, "__cw_m%d", id);
+    snprintf(v, sizeof v, "__cw_v%d", id);
+    if (par >= 0) {
+      seen = 1;
+      snprintf(x, sizeof x, "%s", nt_str(nt, id, "name"));
+      vpw_push(&holds, vpw_write(nt, id, m, par));
+      vpw_push(&stores, vpw_arms(nt, id, inh_scope_of(nt, parent, id) < 0, vpw_straight(nt, parent, id), cls, x, m, v));
+    }
+    else {
+      if (runs || seen) vpw_hold_parts(nt, id, &holds);
+      if (!seen) continue;
+      vpw_push(&stores, vpw_store(nt, id, v));
+    }
+    nt_node_reset_keep_loc(nt, id, "LocalVariableTargetNode");
+    nt_node_set_str(nt, id, "name", v);
+  }
+  int bn = 0; const int *b = nt_arr(nt, st, "body", &bn);
+  VpwList nb = {0};
+  for (int i = at < 0 ? -1 : 0; i < bn; i++) {
+    int here = i < 0 || b[i] == at;
+    for (int k = 0; here && k < holds.n; k++) vpw_push(&nb, holds.v[k]);
+    if (i >= 0) vpw_push(&nb, b[i]);
+    for (int k = 0; here && k < stores.n; k++) vpw_push(&nb, stores.v[k]);
+    if (here && i == bn - 1) vpw_push(&nb, fwd_new_node_like(nt, top, "NilNode"));   /* (a write is a statement only) */
+  }
+  nt_node_set_arr(nt, st, "body", nb.v, nb.n);
+  free(nb.v); free(holds.v); free(stores.v); free(t);
+}
+int desugar_value_path_write(Compiler *c) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int n0 = nt->count, changed = 0;
+  int *parent = NULL;
+  VpwClasses cls; memset(&cls, 0, sizeof cls);
+  NT_FOREACH_KIND(nt, NK_ConstantPathWriteNode, id) {
+    if (id >= n0) break;
+    int t = nt_ref(nt, id, "target"), val = nt_ref(nt, id, "value");
+    if (t < 0 || nt_ref(nt, t, "parent") < 0 || nt_kind(nt, nt_ref(nt, t, "parent")) == NK_ConstantReadNode) continue;
+    if (!parent && !(parent = an_parent_map(nt))) break;
+    int par = vpw_value_parent(nt, t);
+    if (par < 0 || val < 0) continue;
+    if (!cls.names.n) vpw_classes(nt, parent, n0, &cls);
+    char x[256], m[48], v[48];
+    snprintf(x, sizeof x, "%s", nt_str(nt, t, "name"));
+    snprintf(m, sizeof m, "__cw_m%d", id);
+    snprintf(v, sizeof v, "__cw_v%d", id);
+    int st[4], n = 0;
+    st[n++] = vpw_write(nt, id, m, par);
+    st[n++] = vpw_write(nt, id, v, val);
+    st[n++] = vpw_arms(nt, id, inh_scope_of(nt, parent, id) < 0, vpw_straight(nt, parent, id), &cls, x, m, v);
+    st[n++] = vpw_read(nt, id, v);
+    int body = vpw_stmts(nt, id, st, n);
+    nt_node_reset(nt, id, "ParenthesesNode");
+    nt_node_set_ref(nt, id, "body", body);
+    changed = 1;
+  }
+  /* a target (`m::X, n = 1, 2`, `rescue => m::X`, `for m::X in a`) takes the value into a local, and the write
+     follows (vpw_targets) */
+  NT_FOREACH_KIND(nt, NK_ConstantPathTargetNode, id) {
+    if (id >= n0) break;
+    if (!parent && !(parent = an_parent_map(nt))) break;
+    if (vpw_value_parent(nt, id) < 0) continue;   /* (one done with its statement's first is a local's by now) */
+    int mw = parent[id], from = id;
+    while (mw >= 0 && (nt_kind(nt, mw) == NK_MultiTargetNode || nt_kind(nt, mw) == NK_SplatNode)) from = mw, mw = parent[mw];
+    if (mw < 0) continue;
+    NodeKind wk = nt_kind(nt, mw);
+    int st = -1, at = -1, top = from;   /* the statement list, the statement of it the writes follow (-1: they come first) */
+    if (wk == NK_ForNode || (wk == NK_RescueNode && nt_ref(nt, mw, "reference") == from)) {
+      st = nt_ref(nt, mw, "statements");
+      if (st < 0) nt_node_set_ref(nt, mw, "statements", st = vpw_stmts(nt, id, NULL, 0));
+    }
+    else if (wk == NK_MultiWriteNode) {
+      if (parent[mw] >= 0 && nt_kind(nt, parent[mw]) == NK_StatementsNode && an_value_dropped(c, parent, mw))
+        st = parent[mw], at = top = mw;
+      else {
+        vpw_hold_multi(nt, mw);
+        st = nt_ref(nt, mw, "body");
+        at = nt_ref(nt, mw, "vpw_at");
+        top = nt_ref(nt, at, "value");
+      }
+    }
+    if (st < 0) continue;
+    if (!cls.names.n) vpw_classes(nt, parent, n0, &cls);
+    vpw_targets(nt, parent, top, st, at, &cls);
+    changed = 1;
+  }
+  for (int g = 0; g < cls.names.n; g++) free((char *)cls.names.key[g]);
+  if (changed) {
+    vpw_aside_module(nt, &cls.aside);
+    comp_grow_node_arrays(c);
+  }
+  anh_free(&cls.names);
+  anh_free(&cls.aside);
+  free(cls.first);
+  free(parent);
+  return changed;
 }
 
 int desugar_self_const_get(Compiler *c) {
@@ -70320,10 +70789,6 @@ static int mm_set_next_bit(const ClsSet *s, const unsigned long long *bits, int 
    conditional or sequence with a nil position, an element read of an Array
    or a Hash, a local some write of its scope gives such a value, or a call
    of a method of the program's whose body answers one. */
-static int mm_nil_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)depth; (void)ud;
-  return leaf->kind == VPK_NIL ? 1 : 0;
-}
 
 /* The class whose class method call n runs, for a receiver written as a constant or `self.class`, or self in a class method
    (*self 1: a subclass's own may run there); -1 for another receiver. */
@@ -70417,7 +70882,7 @@ static int mm_value_may_be_nil(Compiler *c, int n) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = mm_value_may_be_nil_node,
-    .on_vp_special = mm_nil_vp_special
+    .on_vp_special = vo_special_nil
   };
   return vo_walk_run(c, &cfg, n, c);
 }
@@ -70460,7 +70925,7 @@ int call_answer_may_be_nil(Compiler *c, int v) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = mm_answer_may_be_nil_node,
-    .on_vp_special = mm_nil_vp_special
+    .on_vp_special = vo_special_nil
   };
   return vo_walk_run(c, &cfg, v, c);
 }
@@ -71057,7 +71522,7 @@ static int nil_count_may_be_nil(Compiler *c, int n) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = nil_count_node,
-    .on_vp_special = mm_nil_vp_special
+    .on_vp_special = vo_special_nil
   };
   return vo_walk_run(c, &cfg, n, c);
 }
@@ -74094,10 +74559,6 @@ int desugar_builtin_qualified_const_reads(Compiler *c) {
    builtin method of the class and no method the class's bodies define, are
    the builtin value's own (`self.split`). Also handles statements spliced
    into the reopening later by the walk. */
-static int rbself_id_cmp(const void *a, const void *b) {
-  int x = *(const int *)a, y = *(const int *)b;
-  return (x > y) - (x < y);
-}
 int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
   int owner = lc->owner;
@@ -74123,7 +74584,7 @@ int desugar_builtin_reopen_self_calls_at(Compiler *c, LowerCtx *lc, int id) {
       SP_VEC_ENSURE(cds, ccd, ncd + 1, 32);
       cds[ncd++] = d;
     }
-  if (ncd > 1) qsort(cds, (size_t)ncd, sizeof *cds, rbself_id_cmp);
+  if (ncd > 1) qsort(cds, (size_t)ncd, sizeof *cds, sp_int_cmp);
   for (int ci = 0; ci < ncd; ci++) {
     int m2 = cds[ci];
     const char *cn2 = class_def_key(c, m2);
@@ -75235,16 +75696,12 @@ static void cbi_lower_op_write_at(NodeTable *nt, int node) {
     }
   }
 }
-static int cbi_ivar_op_write_kind(NodeKind k) {
-  return k == NK_InstanceVariableOperatorWriteNode || k == NK_InstanceVariableOrWriteNode ||
-         k == NK_InstanceVariableAndWriteNode;
-}
 void cbi_lower_op_writes(NodeTable *nt, int node) {
   if (node < 0) return;
   NodeKind k = nt_kind(nt, node);
   if (nt_is_scope_owner_kind(k))
     return;
-  if (cbi_ivar_op_write_kind(k)) cbi_lower_op_write_at(nt, node);
+  if (nt_is_ivar_compound_write(k)) cbi_lower_op_write_at(nt, node);
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) cbi_lower_op_writes(nt, nt_ref_at(nt, node, i));
   int na = nt_num_arrs(nt, node);
@@ -77034,7 +77491,6 @@ static const char *sgiv_resolve(SgivConsts *t, const char *name, const SgivCref 
 }
 /* Is there a constant of this name in some class or module? One inherited from a superclass is found
    before the top level's. (The last segments are sorted once, when first asked) */
-static int sgiv_tail_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 static int sgiv_nested_named(SgivConsts *t, const char *name) {
   if (!t->tails) {
     t->tails = sgiv_hold(t, sp_xmalloc(sizeof *t->tails * (size_t)(t->n + 1)));
@@ -77043,9 +77499,9 @@ static int sgiv_nested_named(SgivConsts *t, const char *name) {
       for (const char *q = p; (q = strstr(q, "::")); q += 2) last = q + 2;
       if (last) t->tails[t->ntails++] = last;
     }
-    qsort(t->tails, (size_t)t->ntails, sizeof *t->tails, sgiv_tail_cmp);
+    qsort(t->tails, (size_t)t->ntails, sizeof *t->tails, sp_str_ptr_cmp);
   }
-  return bsearch(&name, t->tails, (size_t)t->ntails, sizeof *t->tails, sgiv_tail_cmp) != NULL;
+  return bsearch(&name, t->tails, (size_t)t->ntails, sizeof *t->tails, sp_str_ptr_cmp) != NULL;
 }
 static void sgiv_sclasses(SgivConsts *t, NodeTable *nt, int id, const SgivCref *cr, int in_def, int *changed) {
   if (id < 0) return;
@@ -77236,7 +77692,6 @@ int desugar_singleton_reflect_attrs(Compiler *c) {
   return changed;
 }
 
-static int biv_name_cmp(const void *a, const void *b) { return strcmp(*(const char *const *)a, *(const char *const *)b); }
 /* rbself_module_host_in's strict answer for every module, from one walk of
    the program: asked per module, its walks (the reads of the name, every
    include, prepend and extend, the class body each is in, whether that
@@ -77326,7 +77781,7 @@ static int biv_nested(const NodeTable *nt, const int *parent, int id) {
   return 0;
 }
 static int biv_has(const char **v, int n, const char *name) {
-  return n && name && bsearch(&name, v, (size_t)n, sizeof(*v), biv_name_cmp) != NULL;
+  return n && name && bsearch(&name, v, (size_t)n, sizeof(*v), sp_str_ptr_cmp) != NULL;
 }
 static void biv_hosts_build(const Compiler *c, NodeTable *nt, int n0, BivHosts *h) {
   memset(h, 0, sizeof *h);
@@ -77369,8 +77824,8 @@ static void biv_hosts_build(const Compiler *c, NodeTable *nt, int n0, BivHosts *
       }
   }
   if (h->nmix > 1) qsort(h->mix, (size_t)h->nmix, sizeof *h->mix, biv_mix_cmp);
-  if (h->nown > 1) qsort(h->own, (size_t)h->nown, sizeof *h->own, biv_name_cmp);
-  if (h->nmf > 1) qsort(h->mf, (size_t)h->nmf, sizeof *h->mf, biv_name_cmp);
+  if (h->nown > 1) qsort(h->own, (size_t)h->nown, sizeof *h->own, sp_str_ptr_cmp);
+  if (h->nmf > 1) qsort(h->mf, (size_t)h->nmf, sizeof *h->mf, sp_str_ptr_cmp);
   h->rn = sp_xmalloc(sizeof(*h->rn) * (size_t)(h->nmix ? h->nmix : 1));
   h->reads = sp_xcalloc((size_t)(h->nmix ? h->nmix : 1), sizeof(int));
   for (int i = 0; i < h->nmix; i++)
@@ -77381,7 +77836,7 @@ static void biv_hosts_build(const Compiler *c, NodeTable *nt, int n0, BivHosts *
     if (k == NK_ModuleNode) { int cp = nt_ref(nt, id, "constant_path"); nm = cp >= 0 ? key_name(c, cp) : NULL; d = -1; }
     else if (nt_is_const_ref_kind(k)) { nm = nt_str(nt, id, "name"); d = 1; }
     if (!nm) continue;
-    const char **at = bsearch(&nm, h->rn, (size_t)h->nr, sizeof(*h->rn), biv_name_cmp);
+    const char **at = bsearch(&nm, h->rn, (size_t)h->nr, sizeof(*h->rn), sp_str_ptr_cmp);
     if (at) h->reads[at - h->rn] += d;
   }
 }
@@ -77390,7 +77845,7 @@ static void biv_hosts_free(BivHosts *h) {
 }
 /* rbself_module_host_in(c, nt, n0, mod, 1), from the index */
 static const char *biv_host_of(NodeTable *nt, const BivHosts *h, const char *mod) {
-  const char **at = mod && h->nr ? bsearch(&mod, h->rn, (size_t)h->nr, sizeof(*h->rn), biv_name_cmp) : NULL;
+  const char **at = mod && h->nr ? bsearch(&mod, h->rn, (size_t)h->nr, sizeof(*h->rn), sp_str_ptr_cmp) : NULL;
   if (!at) return NULL;
   int lo = 0, hi = h->nmix;
   while (lo < hi) { int md = (lo + hi) / 2; if (strcmp(h->mix[md].name, mod) < 0) lo = md + 1; else hi = md; }
@@ -77941,9 +78396,9 @@ static void smiv_lower_op_writes(NodeTable *nt, int node) {
   if (nt_is_scope_owner_kind(k)) return;
   if (k == NK_DefinedNode) {
     int v = nt_ref(nt, node, "value");
-    if (v >= 0 && cbi_ivar_op_write_kind(nt_kind(nt, v))) { smiv_lower_op_writes(nt, nt_ref(nt, v, "value")); return; }
+    if (v >= 0 && nt_is_ivar_compound_write(nt_kind(nt, v))) { smiv_lower_op_writes(nt, nt_ref(nt, v, "value")); return; }
   }
-  if (cbi_ivar_op_write_kind(k) && biv_names_has(g_biv_only, nt_str(nt, node, "name"))) cbi_lower_op_write_at(nt, node);
+  if (nt_is_ivar_compound_write(k) && biv_names_has(g_biv_only, nt_str(nt, node, "name"))) cbi_lower_op_write_at(nt, node);
   int nr = nt_num_refs(nt, node);
   for (int i = 0; i < nr; i++) smiv_lower_op_writes(nt, nt_ref_at(nt, node, i));
   int na = nt_num_arrs(nt, node);
@@ -82597,7 +83052,7 @@ int desugar_builtin_reopen_self_cmethods(Compiler *c) {
     SP_VEC_ENSURE(hdr, chdr, nhdr + 1, 32);
     hdr[nhdr++] = n;
   }
-  if (nhdr > 1) qsort(hdr, (size_t)nhdr, sizeof *hdr, rbself_id_cmp);
+  if (nhdr > 1) qsort(hdr, (size_t)nhdr, sizeof *hdr, sp_int_cmp);
   struct { const char *cn; int skip; BscmNames t; } *by = NULL;
   int nby = 0, cby = 0;
   for (int h = 0; h < nhdr; h++) {
@@ -87336,12 +87791,6 @@ static void feat_ck_name_forward(Compiler *c, int d) {
   comp_stamp_scope_from(c, base, nt_ref(nt, d, "body"));
   for (int i = base; i < nt->count; i++) nt_copy_loc(nt, i, d);
 }
-static int feat_ck_in_tree(const NodeTable *nt, const int *par, int id) {
-  if (id < 0 || !par) return 0;
-  int q = id;
-  while (par[q] >= 0) q = par[q];
-  return nt_kind(nt, q) == NK_ProgramNode;
-}
 /* Is node r `K.new`, an object that is no class or module? It needs no check, and stays the receiver the
    call is typed by */
 static int feat_ck_instance(const NodeTable *nt, int r) {
@@ -87439,7 +87888,7 @@ int desugar_feat_name_checks(Compiler *c) {
     if (ac < 1 || nt_kind(nt, av[0]) != NK_ForwardingArgumentsNode) continue;
     int d = id;
     if (!par) par = comp_parent_map(c);
-    if (!feat_ck_in_tree(nt, par, id)) continue;
+    if (!nt_in_program_tree(nt, par, id)) continue;
     while (d >= 0 && nt_kind(nt, d) != NK_DefNode) d = par[d];
     if (d >= 0) { feat_ck_name_forward(c, d); par = NULL; }
   }
@@ -87447,7 +87896,7 @@ int desugar_feat_name_checks(Compiler *c) {
     if (nt_kind(nt, id) != NK_CallNode) continue;
     const char *cks = nt_str(nt, id, "feat_ck"), *cn = nt_str(nt, id, "name");
     if (!cks || !cn) continue;
-    if (!feat_ck_in_tree(nt, comp_parent_map(c), id)) continue;
+    if (!nt_in_program_tree(nt, comp_parent_map(c), id)) continue;
     int ac = 0, rc = nt_ref(nt, id, "receiver");
     const int *av = nt_call_args(nt, id, &ac);
     if (ac < 1) continue;

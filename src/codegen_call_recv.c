@@ -659,8 +659,10 @@ void emit_obj_container_conv(Compiler *c, int node, int def, const char *conv, B
     int tr = ++g_tmp;
     char rv[32];
     snprintf(rv, sizeof rv, "_t%d", tr);
-    buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(%s); SP_GC_ROOT(_t%d); ", c->classes[def].c_name, tr,
-               c->classes[def].c_name, r.p ? r.p : "NULL", tr);
+    TyKind ot = repr_of(c, node).as_ty;
+    const char *held = c->classes[conv_held_class(c, ty_is_object(ot) ? ty_object_class(ot) : def, def)].c_name;
+    buf_printf(b, "({ sp_%s *_t%d = (sp_%s *)(%s); SP_GC_ROOT(_t%d); ", held, tr,
+               held, r.p ? r.p : "NULL", tr);
     emit_obj_conv_call(c, node, def, conv, 0, rv, b);
     buf_puts(b, "; })");
   }
@@ -9545,13 +9547,13 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     int np = 0; while (block_param_name(c, blk, np)) np++;
     int body = nt_ref(nt, blk, "body");
     int bn = 0; if (body >= 0) nt_arr(nt, body, "body", &bn);
-    int tr = ++g_tmp, tm = ++g_tmp, ti = ++g_tmp, tpat = -1, trx = -1;
+    int tr = ++g_tmp, tm = ++g_tmp, ti = ++g_tmp, tpat = -1;
     int live = re_idx >= 0;
     /* (a pattern only the run time knows is searched live too, each turn in the String as the block left it,
-       `t.scan(re) { t.upcase! }`; a body reading `$~` keeps the walk below) */
-    int live_rt = !live && repr_as_ty(c, argv[0]) == TY_REGEX && !subtree_reads_match_globals(c, body);
+       `t.scan(re) { t.upcase! }`) */
+    int live_rt = runtime_cap;
     int th_ret = ++g_tmp;
-    int need_snap = !live && subtree_reads_match_globals(c, body);
+    int need_snap = !live && !live_rt && subtree_reads_match_globals(c, body);
     emit_indent(g_pre, g_indent);
     emit_root_ptrf(g_pre, "sp_String", th_ret, "\n", "sp_strface_h_bytes(%s)", r);
     /* (an object's to_str runs ahead of the read of the subject, which it may change) */
@@ -9588,55 +9590,32 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       buf_printf(g_pre, "while ((_t%d = sp_re_scan_next%s(%s, &_t%d)) != NULL) {\n",
                  tm, has_cap ? "_row" : "", re_pat_name(re_idx), tit);
     }
-    else if (has_cap)
-      emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_re_scan_poly(%s, _t%d)", re_pat_name(re_idx), tr);
-    else if (re_idx >= 0)
-      emit_root_ptrf(g_pre, "sp_StrArray", tm, "\n", "sp_re_scan(%s, _t%d)", re_pat_name(re_idx), tr);
     /* pattern only known at run time (an inline `Regexp.new(s)`, a local
        holding one): the value already IS the mrb_regexp_pattern*. has_cap
        is 0 for such a pattern, so the block param stays a whole-match
        String -- the same shape a local bound to a capturing literal
        already yields here (#3389). Runtime patterns now retain the capture
-       rows too, with their shape checked when binding the parameters. */
+       rows too, with their shape checked when binding the parameters. One
+       that arrives boxed (read out of a table) is a Regexp or a String,
+       told apart at run time (sp_re_scan_next_boxed). */
     else if (live_rt) {
+      int boxed = repr_as_ty(c, argv[0]) == TY_POLY, trx = ++g_tmp, tit = ++g_tmp;
       Buf eb; memset(&eb, 0, sizeof eb);
-      emit_expr(c, argv[0], &eb);
-      trx = ++g_tmp;
-      int tit = ++g_tmp;
-      buf_printf(g_pre, "mrb_regexp_pattern *_t%d = %s;\n", trx, eb.p ? eb.p : "NULL");
+      if (boxed) {
+        emit_boxed(c, argv[0], &eb);
+        buf_printf(g_pre, "sp_RbVal _t%d = sp_scan_pattern(%s); SP_GC_ROOT_RBVAL(_t%d);\n", trx, eb.p ? eb.p : "sp_box_nil()", trx);
+      }
+      else {
+        emit_expr(c, argv[0], &eb);
+        buf_printf(g_pre, "mrb_regexp_pattern *_t%d = %s;\n", trx, eb.p ? eb.p : "NULL");
+      }
       free(eb.p);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_re_scan_it _t%d; sp_re_scan_begin(&_t%d, _t%d);\n", tit, tit, th_ret);
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_RbVal _t%d = sp_box_nil(); SP_GC_ROOT_RBVAL(_t%d);\n", tm, tm);
       emit_indent(g_pre, g_indent);
-      buf_printf(g_pre, "while (sp_re_scan_next_box(_t%d, &_t%d, &_t%d)) {\n", trx, tit, tm);
-    }
-    else if (repr_as_ty(c, argv[0]) == TY_REGEX) {
-      /* render the pattern to a scratch buffer: `Regexp.new(s)` roots its
-         own argument, and those decls go to g_pre, which must receive them
-         as whole statements rather than spliced into this initializer */
-      Buf eb; memset(&eb, 0, sizeof eb);
-      emit_expr(c, argv[0], &eb);
-      /* a body that walks the subject (below) reads the one pattern every
-         turn, so it is held in a temp */
-      if (subtree_reads_match_globals(c, body)) {
-        trx = ++g_tmp;
-        buf_printf(g_pre, "mrb_regexp_pattern *_t%d = %s;\n", trx, eb.p ? eb.p : "NULL");
-        emit_indent(g_pre, g_indent);
-        emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_re_scan_poly(_t%d, _t%d)", trx, tr);
-      }
-      else
-        emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_re_scan_poly(%s, _t%d)", eb.p ? eb.p : "NULL", tr);
-      free(eb.p);
-    }
-    else if (repr_as_ty(c, argv[0]) == TY_POLY) {
-      /* the pattern arrives boxed (read out of a table): a Regexp or a
-         String, told apart at run time (sp_scan_boxed) */
-      Buf pb2; memset(&pb2, 0, sizeof pb2);
-      emit_boxed(c, argv[0], &pb2);
-      emit_root_ptrf(g_pre, "sp_PolyArray", tm, "\n", "sp_scan_boxed_poly(_t%d, %s)", tr, pb2.p ? pb2.p : "sp_box_nil()");
-      free(pb2.p);
+      buf_printf(g_pre, "while (sp_re_scan_next_box%s(_t%d, &_t%d, &_t%d)) {\n", boxed ? "ed" : "", trx, tit, tm);
     }
     /* a String pattern the body walks the subject with (below) is held
        in a temp, read by every turn */
@@ -9658,7 +9637,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
     /* the rows are pre-computed, so the match registers hold the last
        match; walk the subject again per iteration when the body reads $~
        or a capture global (#3601), the subject rooted above */
-    int sc_pos = (!live && !live_rt && (re_idx >= 0 || tpat >= 0 || trx >= 0) && subtree_reads_match_globals(c, body)) ? ++g_tmp : -1;
+    int sc_pos = tpat >= 0 && subtree_reads_match_globals(c, body) ? ++g_tmp : -1;
     if (sc_pos >= 0) {
       emit_indent(g_pre, g_indent);
       buf_printf(g_pre, "sp_int _t%d = 0;\n", sc_pos);
@@ -9684,18 +9663,9 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
       snprintf(sc_row, sizeof sc_row, "(sp_PolyArray *)_t%d->data[_t%d].v.p", tm, ti);
       snprintf(sc_m, sizeof sc_m, "_t%d->data[_t%d]", tm, ti);
     }
-    if (sc_pos >= 0 && tpat >= 0) {
+    if (sc_pos >= 0) {
       emit_indent(g_pre, g_indent + 1);
       buf_printf(g_pre, "_t%d = sp_str_scan_at(_t%d, _t%d, _t%d);\n", sc_pos, tr, tpat, sc_pos);
-    }
-    else if (sc_pos >= 0) {
-      char pat[48];
-      if (trx >= 0) snprintf(pat, sizeof pat, "_t%d", trx);
-      else snprintf(pat, sizeof pat, "%s", re_pat_name(re_idx));
-      emit_indent(g_pre, g_indent + 1);
-      buf_printf(g_pre, "if (sp_re_match_at(%s, _t%d, _t%d) >= 0)"
-                        " _t%d = sp_re_caps[1] > sp_re_caps[0] ? sp_re_caps[1] : sp_re_caps[1] + 1;\n",
-                 pat, tr, sc_pos, sc_pos);
     }
     if (runtime_cap) {
       for (int pj = 0; pj < np; pj++) {
@@ -9703,8 +9673,7 @@ static int str_arms_pattern(Compiler *c, int id, Buf *b, const NodeTable *nt, co
         Scope *sc = comp_scope_of(c, blk);
         LocalVar *lv = sc ? scope_local(sc, pn) : NULL;
         char row[64], value[256];
-        if (live_rt) snprintf(row, sizeof row, "_t%d", tm);
-        else snprintf(row, sizeof row, "_t%d->data[_t%d]", tm, ti);
+        snprintf(row, sizeof row, "_t%d", tm);
         if (np == 1) snprintf(value, sizeof value, "%s", row);
         /* A match without captures is a boxed String. Only an Array
            of captures needs indexing. */
@@ -14525,31 +14494,10 @@ TyKind emit_range_step_array(Compiler *c, int id, Buf *b) {
   return is_float ? TY_FLOAT_ARRAY : TY_INT_ARRAY;
 }
 
-/* Table-driven method dispatch for Range and 0-arg boxed receiver arms. */
-typedef struct {
-  const char *method;
-  uint8_t op;
-  int8_t min_argc;
-  int8_t max_argc; /* < 0 for unbounded */
-  const char *fn;
-  uint8_t flag;
-} RecvArm;
-
-static const RecvArm *recv_arm_find(const RecvArm *tbl, size_t n, const char *s, int argc) {
-  if (!s) return NULL;
-  for (size_t i = 0; i < n; i++) {
-    if (argc >= tbl[i].min_argc && (tbl[i].max_argc < 0 || argc <= tbl[i].max_argc) &&
-        sp_streq(s, tbl[i].method))
-      return &tbl[i];
-  }
-  return NULL;
-}
-#define RECV_ARM_FIND(tbl, s, argc) recv_arm_find((tbl), sizeof(tbl) / sizeof((tbl)[0]), (s), (argc))
-
 static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   enum { SR_MEMB = 1, SR_NIL_P, SR_EQ, SR_TO_A };
-  static const RecvArm srange_arms[] = {
+  static const CallArmRow srange_arms[] = {
     { "include?", SR_MEMB,  1, 1, "sp_srange_include", 0 },
     { "member?",  SR_MEMB,  1, 1, "sp_srange_include", 0 },
     { "===",      SR_MEMB,  1, 1, "sp_srange_cover",   0 },
@@ -14567,7 +14515,7 @@ static int emit_str_range_call(Compiler *c, int id, const NodeTable *nt, const c
      made: when that may allocate, the temp's two ends are rooted first */
   int hold = argc == 1 && !subtree_is_pure_read(c, recv) &&
              operand_may_allocate(c, argv[0]);
-  const RecvArm *arm = RECV_ARM_FIND(srange_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(srange_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case SR_MEMB: {
@@ -14664,7 +14612,7 @@ static void emit_range_endless_step_enum(Compiler *c, int recv, int is_float, in
 static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                  int recv, int argc, const int *argv, TyKind rt, Buf *b) {
   enum { FR_STEP = 1, FR_OVERLAP, FR_END, FR_MAX, FR_SIZE, FR_KIND, FR_EQUAL_P, FR_TO_A };
-  static const RecvArm frange_arms[] = {
+  static const CallArmRow frange_arms[] = {
     { "step",         FR_STEP,    0, 1, NULL, 0 },
     { "overlap?",     FR_OVERLAP, 1, 1, NULL, 0 },
     { "end",          FR_END,     0, 0, NULL, 1 },
@@ -14696,7 +14644,7 @@ static int emit_float_range_call(Compiler *c, int id, const NodeTable *nt, const
       return 1;
     }
   }
-  const RecvArm *arm = RECV_ARM_FIND(frange_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(frange_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case FR_STEP:
@@ -14944,7 +14892,7 @@ static void emit_range_lit_ends(Compiler *c, int recv, Buf *b) {
 /* Range literal special cases: beginless/endless bounds, Float begin raises,
    and String-endpoint range accessors. */
 static int emit_range_lit_specials(Compiler *c, int id, const NodeTable *nt, int recv,
-                                   int argc, const int *argv, int block, const RecvArm *arm, Buf *b) {
+                                   int argc, const int *argv, int block, const CallArmRow *arm, Buf *b) {
   int rn = range_lit_node(c, recv);
   if (rn < 0) return 0;
   int lo = nt_ref(nt, rn, "left"), hi = nt_ref(nt, rn, "right");
@@ -15103,7 +15051,7 @@ static void emit_range_minmax_n(Compiler *c, int recv, int arg, int want_min, Bu
 }
 
 static void emit_range_known_op(Compiler *c, int id, const NodeTable *nt, int recv,
-                                int argc, const int *argv, const RecvArm *arm, Buf *b) {
+                                int argc, const int *argv, const CallArmRow *arm, Buf *b) {
   /* size/count on a string-literal range: no integer size -> nil, skip creating sp_Range */
   if ((arm->op == RNG_SIZE || arm->op == RNG_COUNT) && argc == 0) {
     int rn = nt_paren_single(c->nt, recv);
@@ -15332,7 +15280,7 @@ static int emit_range_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
                                       int recv, int argc, const int *argv, Buf *b) {
   if (nt_ref(nt, id, "block") < 0) {
     enum { RE_CYCLE = 1, RE_EACH_ENTRY, RE_REV_EACH };
-    static const RecvArm range_enum_arms[] = {
+    static const CallArmRow range_enum_arms[] = {
       { "cycle",        RE_CYCLE,      1, 1, NULL, 0 },
       { "each_entry",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
       { "select",       RE_EACH_ENTRY, 0, 0, NULL, 0 },
@@ -15343,7 +15291,7 @@ static int emit_range_enum_redispatch(Compiler *c, int id, const NodeTable *nt,
       { "find_index",   RE_EACH_ENTRY, 0, 0, NULL, 0 },
       { "reverse_each", RE_REV_EACH,   0, 0, NULL, 0 },
     };
-    const RecvArm *earm = RECV_ARM_FIND(range_enum_arms, nt_str(nt, id, "name"), argc);
+    const CallArmRow *earm = CALL_ARM_FIND(range_enum_arms, nt_str(nt, id, "name"), argc);
     if (earm) {
       switch (earm->op) {
       case RE_CYCLE: {
@@ -15427,7 +15375,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
   if (rt == TY_FLOAT_RANGE && emit_float_range_call(c, id, nt, name, recv, argc, argv, rt, b)) return 1;
   /* Integer Range methods (evaluate the range once into a temp) */
   if (rt == TY_RANGE) {
-    static const RecvArm range_arms[] = {
+    static const CallArmRow range_arms[] = {
       { "to_a",         RNG_TO_A,     0, -1, NULL, 1 },
       { "entries",      RNG_TO_A,     0, -1, NULL, 0 },
       { "include?",     RNG_MEMB,     0, -1, NULL, 1 },
@@ -15458,7 +15406,7 @@ int emit_range_call(Compiler *c, int id, Buf *b) {
       { "to_s",         RNG_TEXT,     0,  0, NULL, 0 },
       { "inspect",      RNG_TEXT,     0,  0, NULL, 1 },
     };
-    const RecvArm *arm = RECV_ARM_FIND(range_arms, name, argc);
+    const CallArmRow *arm = CALL_ARM_FIND(range_arms, name, argc);
     if (arm) {
       int block = nt_ref(nt, id, "block");
       if (argc == 0 && block < 0 &&
@@ -16486,7 +16434,8 @@ int poly_reentry_arm(Compiler *c, int id, TyKind kind, int tv, Buf *b) {
         TyKind own = cplan_arm_enum_own_type(c, id);
         if (!ty_is_unknown_or_void(own)) got = own;
       }
-      if (got == TY_POLY || ty_is_unknown_or_void(got)) emit_boxed(c, id, &out);
+      /* (a method with no value, a program's own that only raises, keeps its type: it is run and answers nil) */
+      if (got == TY_POLY || got == TY_UNKNOWN) emit_boxed(c, id, &out);
       else {
         int vg = view_push(c, id, got);
         emit_boxed(c, id, &out);
@@ -17371,7 +17320,7 @@ static int emit_poly0_to_sym(Compiler *c, int id, const char *name, int recv,
 
 /* Numeric queries / rounding / Range endpoints on a poly value. */
 static int emit_poly0_num_query(Compiler *c, int id, const char *name, int recv,
-                                int argc, const RecvArm *arm, Buf *b, int *out) {
+                                int argc, const CallArmRow *arm, Buf *b, int *out) {
   int nf = (arm->flag == 1);
   if (!g_arm.builtin_arm && cplan_poly_query_instance(c, id, name, argc)) return 0;
   if (nf && !g_arm.builtin_arm && g_cg.fn.cls_tag_skip != id && cplan_any_cmethod_at(c, id, name)) {
@@ -17495,7 +17444,7 @@ static void emit_poly0_each_str_num(Compiler *c, int id, int recv, const char *n
 
 /* each_char / each_byte / each_codepoint (with or without block) on a poly value. */
 static int emit_poly0_each_str(Compiler *c, int id, const NodeTable *nt, const char *name,
-                               int recv, const RecvArm *arm, Buf *b) {
+                               int recv, const CallArmRow *arm, Buf *b) {
   int eblk = nt_ref(nt, id, "block");
   if (user_defines_or_reads(c, name)) return 0;
   if (eblk >= 0) {
@@ -17587,7 +17536,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     P0_ENC_PRED, P0_STR_OWNED_FN, P0_CHR, P0_STR_ARR, P0_EACH_STR,
     P0_FREEZE, P0_TO_H_SUBJ, P0_TO_H_BLK
   };
-  static const RecvArm poly0_arms[] = {
+  static const CallArmRow poly0_arms[] = {
     { "dig",                P0_DIG,          0, 0, NULL,                         0 },
     { "nil?",               P0_NIL_P,        0, 0, NULL,                         0 },
     { "to_a",               P0_TO_A,         0, 0, NULL,                         1 },
@@ -17667,7 +17616,7 @@ static int emit_poly_call0_arms(Compiler *c, int id, Buf *b, const NodeTable *nt
     { "__to_h_key_subject", P0_TO_H_SUBJ,    0, 0, "sp_poly_to_h_key_subject",   0 },
     { "__to_h_blk",         P0_TO_H_BLK,     0, 0, "sp_poly_to_h_blk",           0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(poly0_arms, name, 0);
+  const CallArmRow *arm = CALL_ARM_FIND(poly0_arms, name, 0);
   if (!arm) {
     if (!emit_poly0_builtin_op_fallback(c, id, recv, rt, name, b)) return 0;
     *out = 1; return 1;
@@ -19051,13 +19000,6 @@ static void emit_ivar_set_answer(Compiler *c, int id, const char *ivn, Buf *b) {
   else buf_printf(b, "%s; })", ivn);
 }
 
-/* does a class of the program define a class method `name`
-   (`def self.instance_variable_set`), which a class value's call reaches? */
-static int civ_cmethod_defined(Compiler *c, const char *name) {
-  int n = 0;
-  comp_cmethod_candidates(c, name, &n);
-  return n > 0;
-}
 /* Does class-value ivar call id on recv reach a program override (singleton,
    Module/Class reopen, or Object/Kernel/BasicObject reopen) rather than the
    builtin? */
@@ -19067,7 +19009,7 @@ static int civ_class_call_overridden(Compiler *c, int id, int recv, const char *
       class_reopen_cmethod(c, id, -1, name) >= 0) return 1;
   int ci = class_recv_static_ci(c, recv);
   if (ci >= 0) return cplan_has_method(c, id, ci, name, CT_CMETHOD) || cplan_cmethod_undef_at(c, id, ci, name);
-  return civ_cmethod_defined(c, name);
+  return comp_cmethod_defined(c, name);
 }
 /* does an instantiated class of the program define its own
    instance_variable_get (or _set)? Its instances take the program's
@@ -20460,7 +20402,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
     PPF_COMPARE_BY_ID = 1, PPF_METHODS_REFL, PPF_CONSTANTS, PPF_CLASS_VARS,
     PPF_SLICE, PPF_INT_OP, PPF_OVERLAP, PPF_TO_A_BOXED, PPF_START_END_0
   };
-  static const RecvArm pre_face_arms[] = {
+  static const CallArmRow pre_face_arms[] = {
     { "compare_by_identity", PPF_COMPARE_BY_ID, 0, -1, NULL,                  0 },
     { "methods",             PPF_METHODS_REFL,  0,  1, NULL,                  0 },
     { "public_methods",      PPF_METHODS_REFL,  0,  1, NULL,                  0 },
@@ -20487,7 +20429,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
     { "start_with?",         PPF_START_END_0,   0,  0, NULL,                  0 },
     { "end_with?",           PPF_START_END_0,   0,  0, NULL,                  0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(pre_face_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(pre_face_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case PPF_COMPARE_BY_ID: {
@@ -20820,7 +20762,7 @@ static int emit_poly_pre_face_call(Compiler *c, int id, const NodeTable *nt, con
    once every poly-receiver emitter of its own has declined the name. */
 static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const char **name_p,
                                int recv, int argc, const int *argv, Buf *b) {
-  static const RecvArm step_arms[] = {
+  static const CallArmRow step_arms[] = {
     { "step", 1, 0, 2, NULL, 0 },
     { "%",    1, 1, 2, NULL, 1 },
   };
@@ -20835,7 +20777,7 @@ static int emit_poly_face_call(Compiler *c, int id, const NodeTable *nt, const c
                  : ty_poly_face_owners(name, argc, has_blk, nt_call_args_plain(nt, id), 0);
   unsigned kinds = own & PF_OWNERS;
   if (own & PF_STR_BANG) { emit_face_str_bang(c, id, own, b); return 1; }
-  const RecvArm *step_arm = RECV_ARM_FIND(step_arms, name, argc);
+  const CallArmRow *step_arm = CALL_ARM_FIND(step_arms, name, argc);
   /* one owner an argument rules out takes the switch's misfit arm: the
      re-entry's typed emitter declines the argument, and the call fell
      to NoMethodError where CRuby raises the conversion's TypeError */
@@ -20971,7 +20913,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
   enum {
     PM_STR_XFORM = 1, PM_NIL_CONV, PM_MATCH, PM_CASE_EQ, PM_ENC_NAME
   };
-  static const RecvArm mid_arms[] = {
+  static const CallArmRow mid_arms[] = {
     { "squeeze",        PM_STR_XFORM, 1, 1, "squeeze_chars", 0 },
     { "tr",             PM_STR_XFORM, 2, 2, "tr",            0 },
     { "to_h",           PM_NIL_CONV,  0, 0, NULL,            0 },
@@ -20985,7 +20927,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
     { "===",            PM_CASE_EQ,   1, 1, NULL,            0 },
     { "name",           PM_ENC_NAME,  0, 0, NULL,            0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(mid_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(mid_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case PM_STR_XFORM:
@@ -21195,7 +21137,7 @@ static int emit_poly_mid_call(Compiler *c, int id, const NodeTable *nt, const ch
 static int emit_poly_post_num_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                    int recv, int argc, const int *argv, Buf *b) {
   enum { PN_SCAN = 1, PN_DEL_AFFIX, PN_DIG, PN_NUM1 };
-  static const RecvArm post_num_arms[] = {
+  static const CallArmRow post_num_arms[] = {
     { "scan",          PN_SCAN,      1,  1, NULL,                0 },
     { "delete_prefix", PN_DEL_AFFIX, 1,  1, NULL,                0 },
     { "delete_suffix", PN_DEL_AFFIX, 1,  1, NULL,                0 },
@@ -21207,7 +21149,7 @@ static int emit_poly_post_num_call(Compiler *c, int id, const NodeTable *nt, con
     { "coerce",        PN_NUM1,      1,  1, "sp_poly_coerce",    0 },
     { "quo",           PN_NUM1,      1,  1, "sp_poly_quo",       0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(post_num_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(post_num_arms, name, argc);
   if (!arm) return 0;
   switch (arm->op) {
   case PN_SCAN:
@@ -21333,7 +21275,7 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
     PC_CYCLE = 1, PC_MERGE, PC_JUST, PC_STR_SEP, PC_UNPACK, PC_BYTESLICE,
     PC_SCRUB, PC_ENCODE, PC_WITH, PC_GETBYTE, PC_UNPACK1
   };
-  static const RecvArm post_call0_arms[] = {
+  static const CallArmRow post_call0_arms[] = {
     { "cycle",         PC_CYCLE,     0, 1, NULL,            0 },
     { "merge",         PC_MERGE,     1, -1, NULL,           0 },
     { "ljust",         PC_JUST,      1, 2, "ljust",         0 },
@@ -21350,7 +21292,7 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
     { "getbyte",       PC_GETBYTE,   1, 1, NULL,            0 },
     { "unpack1",       PC_UNPACK1,   1, 1, NULL,            0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(post_call0_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(post_call0_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case PC_CYCLE: {
@@ -21580,14 +21522,14 @@ static int emit_poly_post_call0_arms(Compiler *c, int id, const NodeTable *nt, c
 static int emit_poly_tail_call(Compiler *c, int id, const NodeTable *nt, const char *name,
                                int recv, int argc, const int *argv, Buf *b) {
   enum { PT_JOIN = 1, PT_CLAMP, PT_REPLACE, PT_PACK, PT_DELETE };
-  static const RecvArm tail_arms[] = {
+  static const CallArmRow tail_arms[] = {
     { "join",    PT_JOIN,    0, -1, NULL, 0 },
     { "clamp",   PT_CLAMP,   1,  2, NULL, 0 },
     { "replace", PT_REPLACE, 1,  1, NULL, 0 },
     { "pack",    PT_PACK,    1,  1, NULL, 0 },
     { "delete",  PT_DELETE,  1,  1, NULL, 0 },
   };
-  const RecvArm *arm = RECV_ARM_FIND(tail_arms, name, argc);
+  const CallArmRow *arm = CALL_ARM_FIND(tail_arms, name, argc);
   if (arm) {
     switch (arm->op) {
     case PT_JOIN:
@@ -21956,14 +21898,14 @@ int emit_poly_call(Compiler *c, int id, Buf *b) {
      had no arm at all and raised NoMethodError naming Regexp (#3961). */
   if (recv >= 0 && rt == TY_POLY && nt_ref(nt, id, "block") < 0 &&
       !user_defines_or_reads(c, name) && g_argov.n < MAX_ARG_OVERRIDE) {
-    static const RecvArm rxo_arms[] = {
+    static const CallArmRow rxo_arms[] = {
       { "source",         1, 0, 0, NULL, 0 },
       { "options",        1, 0, 0, NULL, 0 },
       { "casefold?",      1, 0, 0, NULL, 0 },
       { "named_captures", 1, 0, 0, NULL, 0 },
       { "names",          1, 0, 0, NULL, 1 },
     };
-    const RecvArm *rxa = RECV_ARM_FIND(rxo_arms, name, argc);
+    const CallArmRow *rxa = CALL_ARM_FIND(rxo_arms, name, argc);
     int want_rx = rxa != NULL;
     /* (a class the receiver holds has a class method of the name: the method's
        call, or for a local with a boxed result the Regexp's where the value is

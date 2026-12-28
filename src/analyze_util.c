@@ -698,7 +698,6 @@ LocalVar *comp_const_at(Compiler *c, int node) {
 }
 
 static int const_node_class_index_tree(Compiler *c, int id);
-static int hdr_cp_cmp(const void *a, const void *b) { int x = *(const int *)a, y = *(const int *)b; return (x > y) - (x < y); }
 /* Is id a class or module header's constant_path? */
 static int const_node_names_header(Compiler *c, int id) {
   NodeTable *nt = (NodeTable *)c->nt;
@@ -718,11 +717,11 @@ static int const_node_names_header(Compiler *c, int id) {
     int n = 0;
     for (int i = 0; i < ncl; i++) v[n++] = nt_ref(nt, cl[i], "constant_path");
     for (int i = 0; i < nmo; i++) v[n++] = nt_ref(nt, mo[i], "constant_path");
-    qsort(v, (size_t)n, sizeof(int), hdr_cp_cmp);
+    qsort(v, (size_t)n, sizeof(int), sp_int_cmp);
     c->hdr_cp = v; c->hdr_cp_n = n;
     c->hdr_cp_ver = nt->const_ver;
   }
-  return bsearch(&id, c->hdr_cp, (size_t)c->hdr_cp_n, sizeof(int), hdr_cp_cmp) != NULL;
+  return bsearch(&id, c->hdr_cp, (size_t)c->hdr_cp_n, sizeof(int), sp_int_cmp) != NULL;
 }
 /* The class or module of the program constant node id names, as the load
    record resolves it: a reference where it stands (elab_class_ref_at), a
@@ -4732,6 +4731,32 @@ int const_path_value_or_class(Compiler *c, int k, const char *nm, const int *can
   free(L);
   return r;
 }
+/* The value constants NM in K's chain, in the lookup's order, for a read
+   whose first holder may not have been written yet: up to the first that
+   needs no such test, a class, or one of another stored form. Their
+   indexes in c->consts go to out; the count. */
+int const_value_chain(Compiler *c, int k, const char *nm, int *out, int cap) {
+  if (k < 0 || k >= c->nclasses || !nm || cap < 1) return 0;
+  int *cands, ncands = comp_const_tail_cands(c, nm, &cands);
+  enum { CAP = 1024 };
+  CpvEnt *L = sp_xmalloc(sizeof *L * CAP);
+  int n = cpv_order(c, k, L, CAP, 0, 0), m = 0;
+  for (int i = -1; i < n && m < cap; i++) {
+    if (i >= 0 && (L[i].kind == CPV_HEAD || L[i].m == k)) continue;
+    int o = i < 0 ? k : L[i].m, v = cpv_own(c, o, nm, cands, ncands), seen = 0;
+    if (v < 0) {
+      if (class_nested_leaf(c, o, nm) >= 0) break;
+      continue;
+    }
+    for (int j = 0; j < m; j++) seen |= out[j] == v;
+    if (seen) continue;
+    out[m++] = v;
+    if (!const_has_flag(&c->consts[v])) break;
+  }
+  free(L);
+  free(cands);
+  return m;
+}
 /* The class or module `m::NM` names when m holds K: one nested under NM in
    K's chain, walked as const_path_value_const walks it (-1 for none) */
 int const_path_value_class(Compiler *c, int k, const char *nm) {
@@ -5050,11 +5075,6 @@ static ConstDefinedPresence const_defined_presence_in(Compiler *c, int rk, const
 /* Does this receiver denote a Hash built by a blockless `Hash.new` (or an
    empty Hash literal)? Such a hash carries no default block. Traces a local's
    writes the way hash_new_default_arg does (#3568). */
-static int hash_new_blockless_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)leaf; (void)depth; (void)ud;
-  return 0; /* VPK_NIL / VPK_GAVE_UP -> not provably a blockless Hash */
-}
-
 static VoAction hash_new_blockless_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -5118,7 +5138,7 @@ int hash_new_blockless(Compiler *c, int recv) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = hash_new_blockless_node,
-    .on_vp_special = hash_new_blockless_vp_special
+    .on_vp_special = vo_special_none
   };
   return vo_walk_run(c, &cfg, recv, c);
 }
@@ -10242,11 +10262,6 @@ static int param_handed_computed_name(VoWalk *w, Compiler *c, int arg, const cha
   return r;
 }
 
-static int send_name_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)depth; (void)ud;
-  return leaf->kind == VPK_GAVE_UP ? 1 : 0;
-}
-
 static VoAction send_name_is_computed_node(VoWalk *w, int node, int depth, void *ud) {
   Compiler *c = ud;
   const NodeTable *nt = c->nt;
@@ -10401,7 +10416,7 @@ int an_send_name_is_computed(Compiler *c, int arg) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = send_name_is_computed_node,
-    .on_vp_special = send_name_vp_special
+    .on_vp_special = vo_special_gave_up
   };
   unsigned held = c->send_name_waits_from;
   c->send_name_waits_from = c->send_name_waits;
@@ -10816,11 +10831,6 @@ int an_super_backtick_shape(Compiler *c, int id, const Scope *s, int *arg) {
   return 2;
 }
 
-static int sp_sym_word_char(char ch) {
-  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-         (ch >= '0' && ch <= '9') || ch == '_';
-}
-
 /* The method name a `&:name` / `&(:name)` / `&:"name"` / `&:name.to_proc`
    BlockArgumentNode lowers to `{ |_spx| _spx.name }` for; NULL for any
    other node (such as `&:+` or `&blk`). Matches spinel_parse.c's
@@ -10843,7 +10853,7 @@ const char *nt_sym_proc_name(const NodeTable *nt, int id) {
   if (n == 0 || strlen(s) != n) return NULL;
   int word = 1;
   for (size_t i = 0; i < n; i++)
-    if (!sp_sym_word_char(s[i]) && s[i] != '?' && s[i] != '!' && (unsigned char)s[i] < 0x80)
+    if (!sp_word_char(s[i]) && s[i] != '?' && s[i] != '!' && (unsigned char)s[i] < 0x80)
       word = 0;
   if (!word && !(n == 2 && (s[0] == '-' || s[0] == '+') && s[1] == '@') && !(n == 1 && s[0] == '~'))
     return NULL;
@@ -14207,11 +14217,6 @@ int dedit_edit_call(Compiler *c, int id) {
    write of which in its scope gives them (not a parameter), or the answer
    of the method the call plan binds a call to, whose body's values and
    returns give them. */
-static int dedit_vis_vp_special(VoWalk *w, const VpLeaf *leaf, int depth, void *ud) {
-  (void)w; (void)leaf; (void)depth; (void)ud;
-  return 0; /* VPK_NIL / VPK_GAVE_UP -> not a visibility name */
-}
-
 typedef struct { Compiler *c; int words; } DeditVisWalk;
 static VoAction dedit_vis_node(VoWalk *w, int n, int depth, void *ud) {
   DeditVisWalk *vw = ud;
@@ -14296,7 +14301,7 @@ int dedit_vis_values(Compiler *c, int v) {
     .capped_val = 0,
     .cycle_val = 0,
     .on_node = dedit_vis_node,
-    .on_vp_special = dedit_vis_vp_special
+    .on_vp_special = vo_special_none
   };
   DeditVisWalk vw = { c, 0 };
   return vo_walk_run(c, &cfg, v, &vw) ? vw.words : 0;
@@ -14329,4 +14334,9 @@ void an_replace_child(Compiler *c, int parent, int old, int with) {
     for (int q = 0; ds->pdefault && q < ds->nparams; q++)
       if (ds->pdefault[q] == old) ds->pdefault[q] = with;
   }
+}
+void arg_layout_free(ArgLayout *L) {
+  if (L->from != L->from_inline) free(L->from);
+  if (L->arg != L->arg_inline) free(L->arg);
+  L->from = NULL; L->arg = NULL;
 }
