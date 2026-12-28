@@ -15961,8 +15961,11 @@ typedef struct {
   unsigned stale_iter;     /* the loop iteration that read it past its generation (cl_stale_note) */
   int stale_idx;           /* index in cl_stale.v for stale_iter */
 } ClKept;
+/* What a getter's call reaches (getter_ivar_targets) for the receiver's class cid */
+typedef struct { int call, cid, cside, used, n; int cls[16]; const char *iv[16]; } GetterKept;
 typedef struct {
   ClStamp at; ClKept *e; int *used_idx; int cap, used;
+  GetterKept *getters; int getter_cap, ngetters;   /* (cl_getter_targets) */
 } ClTab;
 struct ContainerMemo {
   ClTab cur;
@@ -15995,10 +15998,12 @@ static void cl_kept_clear(ClKept *e) {
 static void cl_tab_clear(ClTab *t) {
   for (int i = 0; i < t->used; i++) cl_kept_clear(&t->e[t->used_idx[i]]);
   t->used = 0;
+  if (t->ngetters) memset(t->getters, 0, (size_t)t->getter_cap * sizeof *t->getters);
+  t->ngetters = 0;
 }
 static void cl_tab_free(ClTab *t) {
   cl_tab_clear(t);
-  free(t->e); free(t->used_idx);
+  free(t->e); free(t->used_idx); free(t->getters);
   memset(t, 0, sizeof *t);
 }
 static void container_memo_drop_typed(Compiler *c) {
@@ -16418,6 +16423,50 @@ void cmr_opt_end(Compiler *c, int *opt) {
   cl_stale_reset();
   container_memo_drop_typed(c);
 }
+/* The slot of (call, cid, cside) among the kept getters: its entry, or the free one it goes in */
+static GetterKept *cl_getter_slot(ClTab *t, int call, int cid, int cside) {
+  if (2 * (t->ngetters + 1) > t->getter_cap) {
+    GetterKept *was = t->getters;
+    int cap = t->getter_cap;
+    t->getter_cap = cap ? cap * 2 : 1024;
+    t->getters = sp_xcalloc((size_t)t->getter_cap, sizeof *t->getters);
+    for (int i = 0; i < cap; i++) if (was[i].used) *cl_getter_slot(t, was[i].call, was[i].cid, was[i].cside) = was[i];
+    free(was);
+  }
+  unsigned mask = (unsigned)(t->getter_cap - 1), h = ((unsigned)call * 2654435761u ^ (unsigned)cid * 40503u) & mask;
+  while (t->getters[h].used && (t->getters[h].call != call || t->getters[h].cid != cid || t->getters[h].cside != cside)) h = (h + 1) & mask;
+  return &t->getters[h];
+}
+/* getter_ivar_targets of `call` in a container walk, kept with the walks' own answers: it reads the tables their stamp
+   holds and no type. The walks meet the same calls over and over, 2.6 billion times in a Rails app of 8,700 such
+   (call, class) pairs. (Not while an inference records what it reads, nor under a check of each lookup: both want the
+   lookups themselves.) */
+static int cl_getter_targets(Compiler *c, int call, int cid, int cside, const char *mname, int *tcls, const char **tiv, GetterMemo *memo) {
+  if (imemo_dep_on || g_method_table_check || elab_check_on(c)) return getter_ivar_targets(c, call, cid, cside, mname, tcls, tiv, 16, memo);
+  struct ContainerMemo *m = cl_memo(c);
+  const GetterKept *e = cl_getter_slot(&m->cur, call, cid, cside);
+  int kept = e->used, n = e->n, same = 1;
+  if (kept && !m->shadow) {
+    for (int i = 0; i < n; i++) { tcls[i] = e->cls[i]; tiv[i] = e->iv[i]; }
+    return n;
+  }
+  GetterKept now = { .call = call, .cid = cid, .cside = cside, .used = 1 };
+  now.n = getter_ivar_targets(c, call, cid, cside, mname, tcls, tiv, 16, memo);
+  for (int i = 0; i < now.n; i++) { now.cls[i] = tcls[i]; now.iv[i] = tiv[i]; }
+  GetterKept *at = cl_getter_slot(&cl_memo(c)->cur, call, cid, cside);   /* (the lookup may have moved the table) */
+  if (kept && at->used) {
+    same = at->n == now.n;
+    for (int i = 0; same && i < now.n; i++) same = at->cls[i] == now.cls[i] && sp_streq(at->iv[i], now.iv[i]);
+    m->shadow_hits++;
+    if (!same) {
+      m->shadow_bad++;
+      fprintf(stderr, "container-memo-shadow: getter call %d class %d: kept %d targets, fresh %d\n", call, cid, at->n, now.n);
+    }
+  }
+  if (!at->used) m->cur.ngetters++;
+  *at = now;
+  return now.n;
+}
 /* The literals a zero-argument call `n` (named `nm`, receiver `r`) of a getter or an attr_reader reads:
    those its ivar is written with (getter_ivar_targets) */
 static void container_getter_literals(Compiler *c, int n, const char *nm, int r, ContainerLiterals *out, int depth) {
@@ -16451,7 +16500,7 @@ static void container_getter_literals(Compiler *c, int n, const char *nm, int r,
   GetterMemo memo = { 0 };
   for (int q = 0; q < ncand; q++) {
     int tcls[16]; const char *tiv[16];
-    int nv = getter_ivar_targets(c, n, cands[q], cside, nm, tcls, tiv, 16, ncand > 1 ? &memo : NULL);
+    int nv = cl_getter_targets(c, n, cands[q], cside, nm, tcls, tiv, ncand > 1 ? &memo : NULL);
     for (int i = 0; i < nv; i++) {
       ClSlot x = { NS_IVAR, tiv[i], tcls[i] };
       container_kept(c, vo_key_slot(VOK_IVAR, tcls[i], tiv[i]), out, depth, cl_slot_step, &x);
