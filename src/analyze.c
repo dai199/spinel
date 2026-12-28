@@ -18926,6 +18926,39 @@ static int demr_rewrite_to_set(Compiler *c, NodeTable *nt, int id, DemrRecvTy *r
   *changed = 1;
   return 1;
 }
+/* `Enumerator.product(*a, &b)`, whose call id is `product(*a).each(&b)` by now, where b may be nil: the product itself
+   then, as for no block, `(e = product(*a); b.nil? ? e : e.each(&b))`. */
+static void demr_product_without_block(Compiler *c, NodeTable *nt, int id, int product) {
+  int blk = nt_ref(nt, id, "block"), b = nt_kind(nt, blk) == NK_BlockArgumentNode ? nt_ref(nt, blk, "expression") : -1;
+  Scope *sc = comp_scope_of(c, id);
+  if (b < 0 || nt_kind(nt, b) != NK_LocalVariableReadNode || nt_int(nt, blk, "fwd_non_nil", 0) || !sc) return;
+  int first = nt->count;
+  char held[64];
+  snprintf(held, sizeof held, "__epd_%s", comp_node_tag(c, id));
+  int walk = nt_new_node(nt, "CallNode");
+  nt_node_set_str(nt, walk, "name", "each");
+  nt_node_set_ref(nt, walk, "receiver", ast_lvar_read(nt, held));
+  nt_node_set_ref(nt, walk, "arguments", -1);
+  nt_node_set_ref(nt, walk, "block", blk);
+  nt_node_set_int(nt, walk, "foreach_nil_result", 1);
+  nt_node_set_int(nt, blk, "fwd_non_nil", 1);   /* (under the test) */
+  int none = nt_new_node(nt, "CallNode");
+  nt_node_set_str(nt, none, "name", "nil?");
+  nt_node_set_ref(nt, none, "receiver", ast_lvar_read(nt, nt_str(nt, b, "name")));
+  nt_node_set_ref(nt, none, "arguments", -1);
+  nt_node_set_ref(nt, none, "block", -1);
+  nt_mark_builtin_call(nt, none);
+  int keep = nt_new_node(nt, "LocalVariableWriteNode");
+  nt_node_set_str(nt, keep, "name", held);
+  nt_node_set_ref(nt, keep, "value", product);
+  int seq[2] = { keep, disp_choose(nt, none, ast_lvar_read(nt, held), walk) };
+  int body = ast_stmts(nt, seq, 2);
+  nt_node_reset_keep_loc(nt, id, "ParenthesesNode");
+  nt_node_set_ref(nt, id, "body", body);
+  comp_stamp_scope_from(c, first, id);
+  comp_grow_node_arrays(c);
+  scope_local_intern(sc, held);
+}
 
 /* Phase 1: `Enumerator::Product.new`, `Enumerator::Chain.new`, and
    `Enumerator.product(*enums) { blk }`. */
@@ -18992,6 +19025,7 @@ static int demr_rewrite_enum_ctor(Compiler *c, NodeTable *nt, int id, const char
       nt_node_set_int(nt, id, "foreach_nil_result", 1);
       comp_grow_node_arrays(c);
       c->nscope[inner] = c->nscope[id];
+      demr_product_without_block(c, nt, id, inner);
       *changed = 1;
       return 1;
     }
