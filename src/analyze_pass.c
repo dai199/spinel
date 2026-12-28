@@ -16028,7 +16028,8 @@ struct ContainerMemo {
   unsigned typed_epoch;
   int probe_tab;
   int walking;     /* (the walks under way: an ask inside one goes on in its list) */
-  unsigned walk_id, walk_wbas;   /* the outermost walk under way, and the widen generation it is in (cl_walk_gen) */
+  unsigned walk_id, walk_wbas;   /* the outermost walk under way, or the run of them no type moved in, and the widen generation it is in (cl_walk_gen) */
+  unsigned long walk_ty;         /* comp_ty_edits where that run began */
   int shadow, shadowing; unsigned long shadow_hits, shadow_bad;   /* SPINEL_CONTAINER_MEMO_SHADOW=1 */
 };
 static ClStamp cl_stamp(Compiler *c) {
@@ -16123,7 +16124,10 @@ static unsigned wbas_gen;
 /* A walk from outside begins: what it reads stands until it ends */
 static void cl_walk_enter(struct ContainerMemo *m) {
   if (m->walking++) return;
+  /* (not each walk its own: a pass that only reads asks thousands in a row, and no type moves between them) */
+  if (m->walk_ty == comp_ty_edits && m->walk_wbas == wbas_gen) return;
   m->walk_id++;
+  m->walk_ty = comp_ty_edits;
   m->walk_wbas = wbas_gen;
 }
 /* The generation an answer that read a type holds in: that of the shared walks (wbas_shared_gen), and outside
