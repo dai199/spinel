@@ -7360,6 +7360,7 @@ static unsigned long fl_shape(const Compiler *c) {
   return 1 + (unsigned long)sm_gen + comp_table_gen + comp_class_shape_gen() + comp_vis_gen + (unsigned long)c->cls_pool_gen +
          ((unsigned long)c->nscopes << 32) + ((unsigned long)c->nclasses << 48);
 }
+unsigned long comp_facts_shape(const Compiler *c) { return sm_frozen && !mv_n ? fl_shape(c) : fl_shape(c) ^ 0x5555; }
 int comp_facts_leave_name(Compiler *c, int id, int (*row)(const char *), int (*closed)(Compiler *, int, const char *)) {
   if (!c->cls_fact || id < 0) return 0;
   int memo = sm_frozen && !mv_n;

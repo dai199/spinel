@@ -5030,6 +5030,48 @@ static int getter_ivar_targets(Compiler *c, int call, int cid, int cside, const 
   return n;
 }
 
+typedef struct { unsigned long key; int call, cid, n; unsigned char cside, used; int tcls[16]; const char *tiv[16]; } GtKept;
+static GtKept *gt_tab; static int gt_cap, gt_n;
+static unsigned long gt_asks, gt_hits, gt_dep, gt_stale_edits, gt_stale_shape, gt_bad, gt_same; static unsigned long gt_last_edits, gt_edit_moves;
+static void gt_report(void) {
+  fprintf(stderr, "GT asks %lu hits %lu under-dep %lu stale-by-edits %lu (same answer %lu) stale-by-shape %lu bad %lu kept %d edit-moves %lu\n",
+          gt_asks, gt_hits, gt_dep, gt_stale_edits, gt_same, gt_stale_shape, gt_bad, gt_n, gt_edit_moves);
+}
+static int gt_targets(Compiler *c, int call, int cid, int cside, const char *mname, int *tcls, const char **tiv, GetterMemo *memo) {
+  static int on = -1, shadow = 0; static unsigned long lshape;
+  if (on < 0) { on = !getenv("SP_GT_OFF"); shadow = getenv("SP_GT_SHADOW") != NULL; if (getenv("SP_GT_STATS")) atexit(gt_report); }
+  if (!on) return getter_ivar_targets(c, call, cid, cside, mname, tcls, tiv, 16, memo);
+  gt_asks++;
+  if (imemo_dep_on) { gt_dep++; }
+  unsigned long shape = comp_facts_shape(c) + ((unsigned long)comp_ivar_gen() << 8), key = shape * 1000003ul + c->nt->edits;
+  if (gt_last_edits != c->nt->edits) { gt_edit_moves++; gt_last_edits = c->nt->edits; }
+  (void)lshape;
+  if (2 * gt_n >= gt_cap) {
+    int cap = gt_cap ? gt_cap * 2 : 4096; GtKept *t = sp_xcalloc((size_t)cap, sizeof *t);
+    for (int q = 0; q < gt_cap; q++) if (gt_tab[q].used) {
+      unsigned h = ((unsigned)gt_tab[q].call * 2654435761u ^ (unsigned)gt_tab[q].cid * 40503u) & (unsigned)(cap - 1);
+      while (t[h].used) h = (h + 1) & (unsigned)(cap - 1);
+      t[h] = gt_tab[q];
+    }
+    free(gt_tab); gt_tab = t; gt_cap = cap;
+  }
+  unsigned h = ((unsigned)call * 2654435761u ^ (unsigned)cid * 40503u) & (unsigned)(gt_cap - 1);
+  while (gt_tab[h].used && !(gt_tab[h].call == call && gt_tab[h].cid == cid && gt_tab[h].cside == cside)) h = (h + 1) & (unsigned)(gt_cap - 1);
+  GtKept *e = &gt_tab[h]; int had = e->used, hit = had && e->key == key;
+  if (hit) {
+    gt_hits++;
+    if (!shadow) { for (int i = 0; i < e->n; i++) { tcls[i] = e->tcls[i]; tiv[i] = e->tiv[i]; } return e->n; }
+  }
+  int n = getter_ivar_targets(c, call, cid, cside, mname, tcls, tiv, 16, memo), same = had && e->n == n;
+  for (int i = 0; same && i < n; i++) same = e->tcls[i] == tcls[i] && sp_streq(e->tiv[i], tiv[i]);
+  if (hit && !same) gt_bad++;
+  if (had && !hit) { if (e->key / 1 != key) gt_stale_edits++; if (same) gt_same++; }
+  if (!had) gt_n++;
+  *e = (GtKept){ .key = key, .call = call, .cid = cid, .n = n, .cside = (unsigned char)cside, .used = 1 };
+  for (int i = 0; i < n; i++) { e->tcls[i] = tcls[i]; e->tiv[i] = tiv[i]; }
+  return n;
+}
+
 /* Does class `k` itself define the instance getter `mname`, as a method or
    an attr_reader (not one it inherits)? A candidate owner of the getter, at
    any point: the evidence it gives is for every call of it. */
@@ -16451,7 +16493,7 @@ static void container_getter_literals(Compiler *c, int n, const char *nm, int r,
   GetterMemo memo = { 0 };
   for (int q = 0; q < ncand; q++) {
     int tcls[16]; const char *tiv[16];
-    int nv = getter_ivar_targets(c, n, cands[q], cside, nm, tcls, tiv, 16, ncand > 1 ? &memo : NULL);
+    int nv = gt_targets(c, n, cands[q], cside, nm, tcls, tiv, ncand > 1 ? &memo : NULL);
     for (int i = 0; i < nv; i++) {
       ClSlot x = { NS_IVAR, tiv[i], tcls[i] };
       container_kept(c, vo_key_slot(VOK_IVAR, tcls[i], tiv[i]), out, depth, cl_slot_step, &x);

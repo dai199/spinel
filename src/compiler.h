@@ -3772,6 +3772,7 @@ const PolyCand *comp_cmethod_candidates_at(Compiler *c, int id, const char *name
 /* Has the program a method or an attribute of call id's name, but none that an object or a class the receiver may hold
    has (comp_poly_candidates_at, comp_cmethod_candidates_at)? No where closed(c, id, name) says the builtin of the
    name may not be the answer all the same. */
+unsigned long comp_facts_shape(const Compiler *c);
 int comp_facts_leave_name(Compiler *c, int id, int (*row)(const char *), int (*closed)(Compiler *, int, const char *));
 /* Can class `k`'s class object be a value: held by a variable, a box or a
    container, so that a call on a receiver of no fixed class may reach its
