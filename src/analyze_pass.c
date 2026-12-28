@@ -7831,6 +7831,7 @@ typedef struct {
   int or_writes; /* follow `h[k] ||= v` to v (widen_boxed_store_hash_sources) */
   int typed;     /* the walk read a type or a plan inference answers afresh (container_kept) */
   int d_hr, l_hr; /* biased min headroom (CL_HR_BIAS + rem, 0 = unset) for independent depth/levels memo reuse */
+  unsigned long long serial; /* this list, for a kept answer to know it was joined to it (ClKept.joined_to), 0 until one is */
 } ContainerLiterals;
 enum { CL_HR_BIAS = 64 };
 static inline void cl_note_hr(int *hr, int rem) {
@@ -16011,6 +16012,7 @@ typedef struct {
   int *items, count;
   unsigned stale_iter;     /* the loop iteration that read it past its generation (cl_stale_note) */
   int stale_idx;           /* index in cl_stale.v for stale_iter */
+  unsigned long long joined_to;   /* the list (ContainerLiterals.serial) it was last joined to */
 } ClKept;
 /* What a getter's call reaches (getter_ivar_targets) for the receiver's class cid */
 typedef struct { int call, cid, cside, used, n; int cls[16]; const char *iv[16]; } GetterKept;
@@ -16291,7 +16293,14 @@ static void container_kept(Compiler *c, VoKey key, ContainerLiterals *out, int d
       cl_note_hr(&out->l_hr, -1);
     }
     if (m->shadow && !m->shadowing) cl_kept_shadow(c, e, out, depth, step, arg);
-    else cl_join(out, e->items, e->count, e->typed, c->nt->count);
+    else {
+      /* (not a list this one has already: a walk meets a slot at many depths, and one kept answer serves them all) */
+      static unsigned long long lists;
+      if (!out->serial) out->serial = ++lists;
+      if (e->joined_to == out->serial) return;
+      cl_join(out, e->items, e->count, e->typed, c->nt->count);
+      ((ClKept *)e)->joined_to = out->serial;
+    }
     return;
   }
   ClStamp at = m->cur.at;
