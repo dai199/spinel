@@ -3048,6 +3048,7 @@ static void cf_open_self_takes(CF *f, int v, int recv_el, const char *nm) {
   if (!f->directed) return;
   const CFByName *b = cf_byname(f, nm);
   for (int i = 0; i < b->nro; i++) cf_open_self_meets(f, v, recv_el, b->ro_k[i]);
+  if (1) return;
   if (!cf_open_defines(f, f->c->nclasses, nm)) return;
   for (int k = 0; k < f->c->nclasses; k++)
     if (cf_open_defines(f, k, nm)) cf_open_self_meets(f, v, recv_el, k);
