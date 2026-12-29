@@ -36859,6 +36859,18 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       const CallPlan rp = cplan_user_fresh(c, id);
       if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) mi = rp.mi;
     }
+    /* (a value of any other class, `3.each_pair_of { |s| s << "x" }`: Object's method, or the top level's. Left
+       unbound, a parameter was typed by its use in the block alone, `s << "x"` an Array, and read the String as one) */
+    if (mi < 0 && !ty_is_object(rt0) && !ty_is_untyped(rt0)) {
+      const CallPlan rp = cplan_user_fresh(c, id);
+      if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) {
+        if (reopen_yields_known_container(c, &c->scopes[rp.mi])) {
+          *out_changed |= block_params_box(c, block);
+          return 1;
+        }
+        mi = rp.mi;
+      }
+    }
     /* Receiver typed as a superclass whose subclasses define the method. */
     if (mi < 0 && ty_is_object(rt0) && !comp_chain_builtin_answers(c, ty_object_class(rt0), name)) {
       int rci = ty_object_class(rt0), found = -1, several = 0;
