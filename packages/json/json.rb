@@ -644,7 +644,7 @@ module JSON
       @allow_nan = opts[:allow_nan] ? true : false if opts.key?(:allow_nan)
       @ascii_only = opts[:ascii_only] ? true : false if opts.key?(:ascii_only)
       aj = opts[:as_json]
-      @as_json = aj ? aj.to_proc : nil if opts.key?(:as_json)
+      @as_json = (aj.is_a?(Symbol) ? ->(o, k) { o.public_send(aj, k) } : (aj ? aj.to_proc : nil)) if opts.key?(:as_json)
       d = opts[:depth]
       @depth = d ? d.to_int : 0 if opts.key?(:depth)
       bl = opts[:buffer_initial_length]
