@@ -23043,7 +23043,7 @@ static int lr_walk_versions(Compiler *c, LoadRecord *r, int k) {
     r->walks_hgen = r->hgen;
     int builtin = 0;
     for (int i = 0; i < c->nclasses; i++) {
-      int n = 0;
+      int n = 0, core = 0;
       for (int a = i, d = 0; a >= 0 && n < 2 && d < c->nclasses; a = c->classes[a].parent, d++) {
         ElabVersion v[2];
         int nv = elab_history_versions(c, a, 0, "each", v, 2);
@@ -23051,7 +23051,13 @@ static int lr_walk_versions(Compiler *c, LoadRecord *r, int k) {
         builtin |= a == i && nv && is_builtin_reopen(c->classes[a].name);
       }
       if (n < 2) continue;
-      if (comp_enum_reaches(c, i)) r->walks[0] = 1;
+      for (int a = i, d = 0; a >= 0 && !core && d < c->nclasses; a = c->classes[a].parent, d++) {
+        const char *an = c->classes[a].name;
+        core = an && !sp_streq(an, "Object") && !sp_streq(an, "BasicObject") && (c->classes[a].core_slot >= 0 || is_builtin_reopen(an));
+      }
+      int reached = comp_enum_reaches(c, i);
+      if (reached) r->walks[0] = 1;
+      if (!reached && !core) continue;
       for (int a = i, d = 0; a >= 0 && d < c->nclasses; a = c->classes[a].parent, d++) r->walks[a + 1] = 1;
     }
     if (builtin) r->walks[0] = 0;
