@@ -9900,6 +9900,10 @@ static int new_inits_list(Compiler *c, int ci, int *out, int *whole) {
   const LrDef *ds[VER_MAX_ARMS];
   int nh = elab_history_versions(c, own, 0, "initialize", hv, VER_MAX_ARMS);
   if (nh < 0) *whole = 0;
+  /* (a version the record holds early is every instance's: no object of the class, or of one below it, may exist where
+     it runs. Not asked, each class with an initialize under another's read the span, and the span the run points,
+     which are built again for each build of the load record) */
+  if (above && nh == 1 && hv[0].v->early) above = 0;
   if (nh <= 1 && !above) return n;
   int ns = elab_instance_span(c, ci, "initialize", ds, VER_MAX_ARMS), all = ns < 0 || ns > VER_MAX_ARMS;
   if (all) ns = 0;
