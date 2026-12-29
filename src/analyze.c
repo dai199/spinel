@@ -54002,6 +54002,13 @@ static int desugar_poly_symbol_block_arg(Compiler *c) {
          block's parameter, bound anew in each conversion, so a proc a loop keeps calls the
          Symbol it was made from, as desugar_poly_symbol_to_proc's does. */
       if (syms.dyn) {
+        { /* DEBUG ONLY */
+          extern const char *unsup_pos(Compiler *c, int id, int *line);
+          int dln = 0; const char *df = unsup_pos(c, id, &dln);
+          const char *dn = nt_str(nt, id, "name"), *en = nt_str(nt, ex, "name");
+          fprintf(stderr, "PSBDYN %s:%d call=%s ex=%s%s%s et=%d mk=%d n=%d in %s#%s\n", df ? df : "?", dln, dn ? dn : "?", nt_type(nt, ex),
+                  en ? ":" : "", en ? en : "", (int)et, mk, syms.n, sc->class_id >= 0 ? class_ruby_name(c, sc->class_id) : "-", sc->name ? sc->name : "(top)");
+        }
         char tn[128];
         snprintf(tn, sizeof tn, "__psyt_%s", comp_node_tag(c, id));
         int lam = ast_call(nt, psb_local(nt, "LocalVariableReadNode", vn), "to_proc", -1);
