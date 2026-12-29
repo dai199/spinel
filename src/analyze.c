@@ -16841,8 +16841,21 @@ static int sym_to_proc_bind_recv(Compiler *c, int id, int ex) {
    and a Method alone and raised NoMethodError for the Symbol (#12823). */
 static void proc_param_syms_intern(Compiler *c, int id);
 static int psb_may_be_symbol(Compiler *c, int node);
+static int psb_weak_symbols(Compiler *c, int node, const char **names, int max);
 static void sv_block_local(NodeTable *nt, const int *parent, int id, const char *vn);
 static int an_program_symbol_in_value(Compiler *c);
+enum { STP_WEAK_MAX = 16 };
+/* The parameters of the lambda made of a Symbol, as the Symbol local's lambda has them */
+static void stp_lambda_params(Compiler *c, Scope *sc, int lam) {
+  char pa[64], pr[64];
+  snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
+  snprintf(pr, sizeof pr, "__svp_r_%s", comp_node_tag(c, lam));
+  /* (its receiver is boxed: left untyped, a proc no call of which is seen took an Integer, `s.to_proc >> g`, and a
+     send by the run's name had an Integer's methods alone) */
+  LocalVar *la = scope_local_intern(sc, pa); if (la) { la->is_block_param = 1; lv_set_type(la, TY_POLY); }
+  LocalVar *lr = scope_local_intern(sc, pr); if (lr) lr->is_block_param = 1;
+  proc_param_syms_intern(c, lam);
+}
 static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   NodeTable *nt = (NodeTable *)c->nt;
   int blind = nt_send_blind(nt, id);   /* (a send's: it reaches a private to_proc) */
@@ -16861,6 +16874,11 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   if (!may_sym) return 0;
   Scope *sc = comp_scope_of(c, id);
   if (!sc) return 0;
+  /* (Symbols of other keys alone: each one's own lambda, `__svq_N == :queued ? lambda { |r, *a| r.queued(*a) } : ...`,
+     where the send of the literals' names had an arm of each on every class: json's `opts[:as_json]` beside one
+     `{ status: :queued }` made 3,290 of them) */
+  const char *weak[STP_WEAK_MAX];
+  int nweak = may_sym == 2 ? psb_weak_symbols(c, ex, weak, STP_WEAK_MAX) : 0;
   char vn[48];
   snprintf(vn, sizeof vn, "__svq_%s", comp_node_tag(c, id));
   long long line = nt_int(nt, id, "node_line", 0);
@@ -16887,7 +16905,7 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   nt_node_set_ref(nt, lam, "receiver", rds[0]);
   if (line) nt_node_set_int(nt, lam, "node_line", line);
   comp_stamp_scope_from(c, base, id);
-  sym_proc_lambda(c, lam, "public_send", rds[1]);
+  if (!nweak) sym_proc_lambda(c, lam, "public_send", rds[1]);
   int tp = te_call(nt, rds[2], "to_proc", -1, -1);
   nt_node_set_int(nt, tp, "stp_poly_else", 1);
   if (blind) nt_set_send_blind(nt, tp, 1);
@@ -16901,6 +16919,18 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   nt_node_set_ref(nt, ifn, "predicate", check);
   nt_node_set_ref(nt, ifn, "statements", te_stmts1(nt, lam));
   nt_node_set_ref(nt, ifn, "subsequent", els);
+  int wlam[STP_WEAK_MAX];
+  for (int k = nweak - 1; k >= 0; k--) {
+    wlam[k] = ast_call(nt, ast_lvar_read(nt, vn), "to_proc", -1);
+    if (line) nt_node_set_int(nt, wlam[k], "node_line", line);
+    int eq = te_call(nt, ast_sym(nt, weak[k]), "==", te_args1(nt, ast_lvar_read(nt, vn)), -1);
+    nt_mark_builtin_call(nt, eq);
+    int arm = nt_new_node(nt, "IfNode");
+    nt_node_set_ref(nt, arm, "predicate", eq);
+    nt_node_set_ref(nt, arm, "statements", te_stmts1(nt, wlam[k]));
+    nt_node_set_ref(nt, arm, "subsequent", k == nweak - 1 ? els : ifn);
+    ifn = arm;
+  }
   int body = nt_new_node(nt, "StatementsNode");
   int stm[2] = { w, ifn };
   nt_node_set_arr(nt, body, "body", stm, 2);
@@ -16909,15 +16939,15 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   for (int j = base; line && j < nt->count; j++)
     if (nt_int(nt, j, "node_line", 0) == 0) nt_node_set_int(nt, j, "node_line", line);
   comp_stamp_scope_from(c, base, id);
-  /* the lambda's parameters, as the Symbol local's lambda has them */
-  char pa[64], pr[64];
-  snprintf(pa, sizeof pa, "__svp_a_%s", comp_node_tag(c, lam));
-  snprintf(pr, sizeof pr, "__svp_r_%s", comp_node_tag(c, lam));
-  /* (its receiver is boxed: left untyped, a proc no call of which is seen took an Integer, `s.to_proc >> g`, and a
-     send by the run's name had an Integer's methods alone) */
-  LocalVar *la = scope_local_intern(sc, pa); if (la) { la->is_block_param = 1; lv_set_type(la, TY_POLY); }
-  LocalVar *lr = scope_local_intern(sc, pr); if (lr) lr->is_block_param = 1;
-  proc_param_syms_intern(c, lam);
+  if (!nweak) stp_lambda_params(c, sc, lam);
+  for (int k = 0; k < nweak; k++) {
+    int b0 = nt->count;
+    sym_proc_lambda(c, wlam[k], weak[k], -1);
+    for (int j = b0; line && j < nt->count; j++)
+      if (nt_int(nt, j, "node_line", 0) == 0) nt_node_set_int(nt, j, "node_line", line);
+    comp_stamp_scope_from(c, b0, id);
+    stp_lambda_params(c, sc, wlam[k]);
+  }
   scope_local_intern(sc, vn);
   /* (fresh in each run of an enclosing block, as the Symbol local's is: two
      procs made in one walk keep their own Symbols) */
@@ -44301,13 +44331,15 @@ typedef struct {
   int wide; int widened;
   int path[63]; int npath;   /* the paths followed, for psb_visit_mode */
   int part;   /* inside a value taken apart: see psb_unread */
-  const char *named;   /* the key PS_NAMED stands for: the first one the query reads by, for the whole of it */
+  /* by_key: a read by a literal key follows the values that stand under it alone (psb_weak_symbols). named: the key
+     PS_NAMED stands for, the first one such a query reads by, for the whole of it */
+  int by_key; const char *named;
   VoMemo memo;   /* visit/cycle/revisit dominance per (node/local/ivar/const/method/mut, elems, spec, spec_call) */
 } PsbSyms;
 
 static void psb_syms_init(PsbSyms *s) {
   s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
-  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->op = 0; s->wide = 0; s->widened = 0; s->npath = 0; s->part = 0; s->named = NULL;
+  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->op = 0; s->wide = 0; s->widened = 0; s->npath = 0; s->part = 0; s->by_key = 0; s->named = NULL;
   vo_memo_init_collect(&s->memo);
 }
 /* a value the walk does not read may be a Symbol made at run time. Not where it is only a part of what a block takes
@@ -44987,10 +45019,9 @@ static int psb_other_key(const NodeTable *nt, int key, int st, const PsbSyms *s)
   const char *t = st == PS_NAMED && s->named ? psb_key_text(nt, key) : NULL;
   return t && !sp_streq(t, s->named);
 }
-/* The step of a read by key: the named one's, where the query reads by no other key. `opts[:as_json]` read as any
-   value of opts took every Symbol of the program's option Hashes for a block, each an arm of a send. */
+/* The step of a read by key: the named one's, where a query by_key reads by no other key */
 static int psb_key_step(const NodeTable *nt, int key, PsbSyms *s) {
-  const char *t = psb_key_text(nt, key);
+  const char *t = s->by_key ? psb_key_text(nt, key) : NULL;
   if (!t) return PS_ELEM;
   if (!s->named) s->named = t;
   return sp_streq(s->named, t) ? PS_NAMED : PS_ELEM;
@@ -45619,6 +45650,26 @@ static int psb_may_be_symbol(Compiler *c, int node) {
   int r = syms.dyn ? 1 : syms.n > 0 || syms.op ? 2 : 0;
   psb_syms_free(&syms);
   return r;
+}
+/* The names of the literal Symbols node may hold where the walk finds them only among a Hash's other values: `opts[:cb]`
+   of `{ status: :queued }`. Such a Symbol is there by a way the walk does not follow (`h[:cb] = h.delete(:status)` of a
+   method it is handed to), or not at all: the caller gives those names arms and no other name, where a Symbol found
+   under the key itself gives every literal of the program one. 0 for any other value, or for more than max names. */
+static int psb_weak_symbols(Compiler *c, int node, const char **names, int max) {
+  PsbSyms any, own;
+  psb_syms_init(&any);
+  psb_collect(c, node, 0, &any, 0);
+  int n = any.dyn || any.op || any.n > max ? 0 : any.n;
+  if (n > 0) {
+    psb_syms_init(&own);
+    own.by_key = 1;
+    psb_collect(c, node, 0, &own, 0);
+    if (own.dyn || own.op || own.n > 0) n = 0;
+    psb_syms_free(&own);
+  }
+  for (int i = 0; i < n; i++) names[i] = any.v[i];
+  psb_syms_free(&any);
+  return n;
 }
 /* ...and to a Hash literal? */
 int psb_may_be_hash(Compiler *c, int node) {
