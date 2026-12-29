@@ -1039,9 +1039,12 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
   inline_emit_prologue(c, nt, id, m, &it, &fb, recv, tag, saved_nren, din, &callee_bc,
                        selfbuf, sizeof selfbuf, &recv_self_deref, b);
 
+  /* (the receiver is self here, so none of an instance_eval the call sits in: a bare call looked its method up on
+     that block's class, StringIO's each_char its own enumerator. The block it yields to takes the caller's back) */
   if (recv_self_deref) {
     g_cg.self.self = selfbuf;
     g_cg.self.self_deref = recv_self_deref;
+    g_cg.self.ie_class_id = -1;
   }
   if (it.recv_class >= 0) g_cg.self.emitting_class_id = it.recv_class;
   else if (it.cm_class >= 0) {
@@ -1049,6 +1052,7 @@ int emit_inline_call_x(Compiler *c, int id, Buf *b, int indent, int as_expr) {
     snprintf(cm_selfbuf, sizeof cm_selfbuf, "((sp_Class){%d})", it.cm_self_id ? it.cm_self_id : it.cm_class);
     g_cg.self.self = cm_selfbuf;
     g_cg.self.self_deref = NULL;
+    g_cg.self.ie_class_id = -1;
   }
 
   int m_has_ret = scope_has_return(c, it.mi);
