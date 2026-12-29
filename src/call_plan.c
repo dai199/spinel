@@ -9901,6 +9901,10 @@ static int new_inits_list(Compiler *c, int ci, int *out, int *whole) {
   int nh = elab_history_versions(c, own, 0, "initialize", hv, VER_MAX_ARMS);
   if (nh < 0) *whole = 0;
   if (nh <= 1 && !above) return n;
+  { /* DEBUG ONLY */
+    static int dn = 0;
+    if (dn++ < 400) fprintf(stderr, "SPANASK ci=%s own=%s nh=%d above=%d early0=%d kind0=%d\n", class_ruby_name(c, ci), own >= 0 ? class_ruby_name(c, own) : "-", nh, above, nh > 0 ? (int)hv[0].v->early : -1, nh > 0 ? (int)hv[0].v->kind : -1);
+  }
   int ns = elab_instance_span(c, ci, "initialize", ds, VER_MAX_ARMS), all = ns < 0 || ns > VER_MAX_ARMS;
   if (all) ns = 0;
   if (nh > 1) {
