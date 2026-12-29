@@ -45454,9 +45454,15 @@ static void psb_collect_mapped(Compiler *c, int node, const char *nm, int elems,
   }
   free(jv);
 }
+static int g_psbt;
 static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   if (node < 0 || elems < 0 || depth > 12) return;
+  static int tr_[64], te_[64]; if (depth < 64) { tr_[depth] = node; te_[depth] = elems; }
+  if (g_psbt && nt_kind(nt, node) == NK_SymbolNode && (!elems || elems == PS_AT0)) {
+    fprintf(stderr, "PSB %s by_key %d named %s spec %d\n", nt_str(nt, node, "value"), s->by_key, s->named ? s->named : "-", s->spec);
+    for (int d = 0; d <= depth; d++) fprintf(stderr, "PSB    %d kind %d name %s line %lld file %lld elems %x scope %s\n", d, (int)nt_kind(nt, tr_[d]), nt_str(nt, tr_[d], "name") ? nt_str(nt, tr_[d], "name") : "-", nt_int(nt, tr_[d], "node_line", 0), nt_int(nt, tr_[d], "node_file", 0), te_[d], comp_scope_of(c, tr_[d]) && comp_scope_of(c, tr_[d])->name ? comp_scope_of(c, tr_[d])->name : "-");
+  }
   if (vo_seen(&s->memo, vo_key_node_sub(node, psb_visit_mode(s, elems)), depth)) return;
   /* a Struct's members, by its to_a, a splat and an index (its each and each_pair yield them) */
   if (elems) {
@@ -45660,10 +45666,12 @@ static int psb_weak_symbols(Compiler *c, int node, const char **names, int max) 
   psb_syms_init(&any);
   psb_collect(c, node, 0, &any, 0);
   int n = any.dyn || any.op || any.n > max ? 0 : any.n;
+  fprintf(stderr, "PSB any n %d dyn %d op %d line %lld\n", any.n, any.dyn, any.op, nt_int(c->nt, node, "node_line", 0));
   if (n > 0) {
     psb_syms_init(&own);
-    own.by_key = 1;
-    psb_collect(c, node, 0, &own, 0);
+    own.by_key = 1; g_psbt = 1;
+    psb_collect(c, node, 0, &own, 0); g_psbt = 0;
+    fprintf(stderr, "PSB weak? any %d own %d dyn %d line %lld:", any.n, own.n, own.dyn, nt_int(c->nt, node, "node_line", 0)); for (int q = 0; q < any.n; q++) fprintf(stderr, " %s", any.v[q]); fprintf(stderr, "\n");
     if (own.dyn || own.op || own.n > 0) n = 0;
     psb_syms_free(&own);
   }
