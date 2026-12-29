@@ -30695,6 +30695,11 @@ static int block_reach(Compiler *c, int si, char *seen, int fold, int depth, Blo
       if (ty_is_object(rt)) t = call_target(c, f, ty_object_class(rt), fn, 0, NULL);
       /* a boxed one, or one still untyped, may be any class defining it */
       else byname = ty_is_untyped(rt);
+      /* a builtin's value runs the program's method on its class, or Object's */
+      if (t < 0 && !byname) {
+        const CallPlan rp = cplan_user_fresh(c, f);
+        if (rp.mi >= 0 && rp.via == UC_REOPEN) t = rp.mi;
+      }
     }
     if (t >= 0) {
       int y = cplan_forwarded_yield_target(c, t);
@@ -36859,6 +36864,18 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       const CallPlan rp = cplan_user_fresh(c, id);
       if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) mi = rp.mi;
     }
+    /* (a value of any other class, `3.each_pair_of { |s| s << "x" }`: Object's method, or the top level's. Left
+       unbound, a parameter was typed by its use in the block alone, `s << "x"` an Array, and read the String as one) */
+    if (mi < 0 && !ty_is_object(rt0) && !ty_is_untyped(rt0)) {
+      const CallPlan rp = cplan_user_fresh(c, id);
+      if (rp.mi >= 0 && rp.via == UC_REOPEN && c->scopes[rp.mi].yields) {
+        if (reopen_yields_known_container(c, &c->scopes[rp.mi])) {
+          *out_changed |= block_params_box(c, block);
+          return 1;
+        }
+        mi = rp.mi;
+      }
+    }
     /* Receiver typed as a superclass whose subclasses define the method. */
     if (mi < 0 && ty_is_object(rt0) && !comp_chain_builtin_answers(c, ty_object_class(rt0), name)) {
       int rci = ty_object_class(rt0), found = -1, several = 0;
@@ -36877,6 +36894,18 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       int cid = const_node_class_index(c, recv);
       if (cid >= 0) mi = call_target(c, id, cid, name, CT_CMETHOD, NULL);
     }
+    /* A class in a variable (`k.with_text { }`): the class methods of the name it can run. */
+    if (mi < 0 && rt0 == TY_CLASS) {
+      int found = -1, several = 0;
+      for (int k = 0; k < c->nclasses && !several; k++) {
+        int km = call_target(c, id, k, name, CT_CMETHOD, NULL);
+        if (km < 0 || km == found || cplan_forwarded_yield_target(c, km) < 0) continue;
+        if (found >= 0) several = 1;
+        else found = km;
+      }
+      if (several) { *out_changed |= block_params_box(c, block); return 1; }
+      mi = found;
+    }
     /* Poly / not-yet-resolved receiver (#2448, #3409, #4086, #4100). */
     if (mi < 0 && ty_is_untyped(rt0)) {
       if (rt0 == TY_UNKNOWN && g_infer_optimistic) return 1;
@@ -36885,6 +36914,12 @@ static int infer_bp_resolve_user_target(Compiler *c, const NodeTable *nt, int id
       for (int i = 0, k = 0; rp ? i < nr : k < c->nclasses; i++, k++) {
         int km = rp ? rp[2 * i + 1] : call_target(c, id, k, name, 0, NULL);
         if (km < 0 || cplan_forwarded_yield_target(c, km) < 0) continue;
+        ndef++; found = km;
+      }
+      /* (the box may hold a class: `[A, B].each { |k| k.with_text { } }`) */
+      for (int k = 0; rt0 == TY_POLY && k < c->nclasses; k++) {
+        int km = call_target(c, id, k, name, CT_CMETHOD, NULL);
+        if (km < 0 || km == found || cplan_forwarded_yield_target(c, km) < 0) continue;
         ndef++; found = km;
       }
       if (ndef == 1 && !(rt0 == TY_POLY && boxed_recv_may_be_callable(c, recv, name))) mi = found;
@@ -37935,6 +37970,15 @@ int infer_block_params(Compiler *c) {
       pt = TY_POLY;
     changed |= ibp_bind_block_elem(c, block, name, rt, p0, pt);
   }
+  /* (a super's own block: the method it runs yields to it) */
+  static const NodeKind sk[] = { NK_SuperNode, NK_ForwardingSuperNode };
+  for (int i = 0; i < 2; i++)
+    NT_FOREACH_KIND(nt, sk[i], su) {
+      int block = nt_ref(nt, su, "block"), si = comp_node_in(c, su) ? c->nscope[su] : -1;
+      if (si < 0 || block < 0 || nt_kind(nt, block) != NK_BlockNode || an_reach_skips(c, si)) continue;
+      int t = cplan_super_target(c, su, comp_scope_of(c, su), NULL);
+      if (t >= 0) infer_bp_bind_user_target(c, su, block, t, TY_UNKNOWN, &changed);
+    }
   return changed;
 }
 
