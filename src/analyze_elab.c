@@ -22754,9 +22754,15 @@ static void lr_region_classes(Compiler *c) {
     r->rmade[k + 1] = g > 0 ? g : 0;
   }
 }
+/* DEBUG ONLY */
+static long dbg_rp_calls, dbg_rp_builds, dbg_rp_span, dbg_in_span;
+static void dbg_rp_say(void) { fprintf(stderr, "RUNPOINTS calls=%ld builds=%ld built_for_an_instance_span=%ld\n", dbg_rp_calls, dbg_rp_builds, dbg_rp_span); }
 void lr_run_points(Compiler *c) {
   LoadRecord *r = elab_fresh(c);
+  if (!dbg_rp_calls++) atexit(dbg_rp_say);
   if (lr_runs_ready(c, r)) return;
+  dbg_rp_builds++;
+  if (dbg_in_span) dbg_rp_span++;
   if (r->ext_building) { fprintf(stderr, "spinel: internal error: the run points are read while they are built\n"); abort(); }
   r->next = 0;   /* (the extents of the last run points are of statements that moved) */
   free(r->cread); r->cread = NULL; r->ncread = 0; r->creach = -1; r->exit_load = -1;   /* (before any read: lr_const_reads and lr_const_reached, whose -1 means not asked yet, build them again) */
@@ -24401,7 +24407,9 @@ int elab_instance_settled(Compiler *c, int cls, const char *name, int has) {
 int elab_instance_span(Compiler *c, int cls, const char *name, const LrDef **out, int cap) {
   LoadRecord *r = elab_fresh(c);
   if (!r->recorded) return -1;
+  dbg_in_span = 1;
   lr_run_points(c);
+  dbg_in_span = 0;
   ElabWindow w = { { 0, 0, -1 }, { 0, r->rend[0], -1 }, 0, 0, 0 };
   return lr_span(c, cls, name, 0, &w, out, cap, NULL, 0);
 }
