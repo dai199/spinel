@@ -9886,6 +9886,7 @@ static int new_inits_add(Compiler *c, int ci, const LrDef *d, int *out, int *n) 
    record cannot tell them apart, and the ones of a class above, which an
    instance made before ci had its own ran. How many; *whole as
    cplan_new_initializers says. */
+static int def_opens_class(Compiler *c, int k, int node);
 static int new_inits_list(Compiler *c, int ci, int *out, int *whole) {
   int n = 0;
   mtab_enter(c);   /* (the plan's own read: the table's method, which the versions of its history then refine) */
@@ -9900,6 +9901,10 @@ static int new_inits_list(Compiler *c, int ci, int *out, int *whole) {
   const LrDef *ds[VER_MAX_ARMS];
   int nh = elab_history_versions(c, own, 0, "initialize", hv, VER_MAX_ARMS);
   if (nh < 0) *whole = 0;
+  /* (an initialize that opens its class is every instance's: no object of the class, or of one below it, is made before
+     it. Not asked, every class with an initialize under another's read the span, and the span the run points, which are
+     built again for each build of the load record) */
+  if (above && nh == 1 && hv[0].v->kind == LR_DEF && !comp_class_is_module(c, &c->classes[own]) && def_opens_class(c, own, hv[0].v->node)) above = 0;
   if (nh <= 1 && !above) return n;
   int ns = elab_instance_span(c, ci, "initialize", ds, VER_MAX_ARMS), all = ns < 0 || ns > VER_MAX_ARMS;
   if (all) ns = 0;
