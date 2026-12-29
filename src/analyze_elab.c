@@ -22717,9 +22717,22 @@ static void lr_region_classes(Compiler *c) {
     r->rmade[k + 1] = g > 0 ? g : 0;
   }
 }
+/* DEBUG ONLY */
+static long dbg_rp_calls, dbg_rp_builds, dbg_rp_of, dbg_rp_ncls, dbg_rp_hgen, dbg_rp_first, dbg_rp_plan;
+static void dbg_rp_say(void) {
+  fprintf(stderr, "RUNPOINTS calls=%ld builds=%ld first=%ld of_differs=%ld ncls_differs=%ld hgen_differs=%ld built_in_a_plan=%ld\n",
+          dbg_rp_calls, dbg_rp_builds, dbg_rp_first, dbg_rp_of, dbg_rp_ncls, dbg_rp_hgen, dbg_rp_plan);
+}
 static void lr_run_points(Compiler *c) {
   LoadRecord *r = elab_fresh(c);
+  if (!dbg_rp_calls++) atexit(dbg_rp_say);
   if (lr_runs_ready(c, r)) return;
+  dbg_rp_builds++;
+  if (!r->rend) dbg_rp_first++;
+  else if (r->runs_of != (r->plan_depth ? 1 : r->builds)) dbg_rp_of++;
+  else if (r->runs_ncls != c->nclasses) dbg_rp_ncls++;
+  else if (r->runs_hgen != r->hgen) dbg_rp_hgen++;
+  if (r->plan_depth) dbg_rp_plan++;
   if (r->ext_building) { fprintf(stderr, "spinel: internal error: the run points are read while they are built\n"); abort(); }
   r->next = 0;   /* (the extents of the last run points are of statements that moved) */
   free(r->cread); r->cread = NULL; r->ncread = 0; r->creach = -1; r->exit_load = -1;   /* (before any read: lr_const_reads and lr_const_reached, whose -1 means not asked yet, build them again) */
