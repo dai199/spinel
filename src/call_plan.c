@@ -29082,7 +29082,18 @@ static void cpoly_user_arms_n(Compiler *c, int id, const char *name, int argc, c
     Scope *ks = &c->scopes[pfi >= 0 ? pfi : mi];
     ArgLayout L;
     poly_arm_layout(c, ks, &pargs, &L);
-    if (splat_a >= 0 && !L.gather) p->splat_refuse = 1;
+    if (splat_a >= 0 && !L.gather) {
+      p->splat_refuse = 1;
+      { /* DEBUG ONLY */
+        static int dn = 0;
+        if (dn++ < 40) {
+          fprintf(stderr, "SPLATREFUSE call=%s node=%d class=%s scope=%s nparams=%d rest=%d cs_synth=%d synth=%d def_node=%d params:", name, id,
+                  class_ruby_name(c, k), ks->name ? ks->name : "?", ks->nparams, ks->rest_idx, (int)ks->cs_synth, params_synthesized(c, ks), ks->def_node);
+          for (int di = 0; di < ks->nparams; di++) fprintf(stderr, " %s", ks->pnames[di] ? ks->pnames[di] : "(unnamed)");
+          fprintf(stderr, "\n");
+        }
+      }
+    }
     int fits = cplan_arm_args_fit(c, ks, &L, pos_argc, atmp_ty, kwall_any);
     arg_layout_free(&L);
     if (!fits) continue;

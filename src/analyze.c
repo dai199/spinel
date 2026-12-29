@@ -16565,6 +16565,13 @@ static int sym_to_proc_poly_split(Compiler *c, int id, int ex) {
   if (!may_sym) return 0;
   Scope *sc = comp_scope_of(c, id);
   if (!sc) return 0;
+  { /* DEBUG ONLY */
+    extern const char *unsup_pos(Compiler *c, int id, int *line);
+    int dln = 0; const char *df = unsup_pos(c, id, &dln);
+    const char *en = nt_str(nt, ex, "name");
+    fprintf(stderr, "STPSPLIT %s:%d may_sym=%d ex=%s%s%s in %s#%s\n", df ? df : "?", dln, may_sym, nt_type(nt, ex), en ? ":" : "", en ? en : "",
+            sc->class_id >= 0 ? class_ruby_name(c, sc->class_id) : "-", sc->name ? sc->name : "(top)");
+  }
   char vn[48];
   snprintf(vn, sizeof vn, "__svq_%s", comp_node_tag(c, id));
   long long line = nt_int(nt, id, "node_line", 0);
