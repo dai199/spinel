@@ -37481,6 +37481,7 @@ static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, i
   static const char *const over[] = { "merge", "merge!", "update", "transform_values", "transform_values!", "to_h", NULL };
   NodeTable *nt = (NodeTable *)c->nt;
   const char *key = psb_read_key(c, node);
+  fprintf(stderr, "PUK key %s line %lld\n", key ? key : "-", nt_int(nt, node, "node_line", 0));
   if (!key) return 0;
   PsbSyms s;
   psb_syms_init(&s);
@@ -37488,13 +37489,14 @@ static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, i
   int n = s.dyn || s.op || s.n > max ? 0 : s.n;
   for (int i = 0; i < n; i++) names[i] = s.v[i];
   psb_syms_free(&s);
+  fprintf(stderr, "PUK found %d dyn %d op %d writer %d\n", s.n, s.dyn, s.op, psb_writer_never_symbol(c, key, 0));
   if (!n || !psb_writer_never_symbol(c, key, 0)) return 0;   /* (`os.cb = :upcase` of an OpenStruct) */
   const int *par = nt_parents_pin(nt);
   static const NodeKind lits[] = { NK_SymbolNode, NK_StringNode };
   for (int k = 0; k < 2 && n; k++)
     NT_FOREACH_KIND(nt, lits[k], q) {
       const char *t = n ? psb_literal_text(nt, q) : NULL;
-      if (t && (sp_streq(t, key) ? psb_key_use_stores(c, par, q) : psb_key_writer_text(t, key))) n = 0;
+      if (t && (sp_streq(t, key) ? psb_key_use_stores(c, par, q) : psb_key_writer_text(t, key))) { n = 0; fprintf(stderr, "PUK veto 1 line %lld file %lld\n", nt_int(nt, q, "node_line", 0), nt_int(nt, q, "node_file", 0)); }
     }
   if (n)
     NT_FOREACH_KIND(nt, NK_CallNode, q) {
@@ -37506,12 +37508,12 @@ static int psb_unstored_key_symbols(Compiler *c, int node, const char **names, i
         /* (a call with arguments, `Hash.new(copy(h.default))`, hands on a default another Hash was given) */
         int an2 = 0, call = an > 0 && nt_kind(nt, av[0]) == NK_CallNode;
         if (call) nt_call_args(nt, av[0], &an2);
-        if ((an > 0 && (psb_spells_symbol(c, av[0], 0) || (!an2 && psb_may_be_symbol(c, av[0])))) || psb_block_answers_symbol(c, q)) n = 0;
+        if ((an > 0 && (psb_spells_symbol(c, av[0], 0) || (!an2 && psb_may_be_symbol(c, av[0])))) || psb_block_answers_symbol(c, q)) { n = 0; fprintf(stderr, "PUK veto 2 line %lld file %lld\n", nt_int(nt, q, "node_line", 0), nt_int(nt, q, "node_file", 0)); }
       }
       /* (`h[k] = :name` for a key the run gives, one of h.keys) */
       else if ((sp_streq(nm, "[]=") || sp_streq(nm, "store")) && an == 2 && !psb_literal_text(nt, av[0]) &&
-               psb_spells_symbol(c, av[1], 0)) n = 0;
-      else if (sp_streq(nm, "default_proc=") || (str_in(nm, over) && psb_block_answers_symbol(c, q))) n = 0;
+               psb_spells_symbol(c, av[1], 0)) { n = 0; fprintf(stderr, "PUK veto 3 line %lld file %lld\n", nt_int(nt, q, "node_line", 0), nt_int(nt, q, "node_file", 0)); }
+      else if (sp_streq(nm, "default_proc=") || (str_in(nm, over) && psb_block_answers_symbol(c, q))) { n = 0; fprintf(stderr, "PUK veto 4 line %lld file %lld\n", nt_int(nt, q, "node_line", 0), nt_int(nt, q, "node_file", 0)); }
     }
   nt_parents_unpin(nt);
   return n;
