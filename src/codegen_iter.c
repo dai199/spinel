@@ -3539,7 +3539,7 @@ static int emit_poly_recv_block_dispatch_x(Compiler *c, int id, Buf *b, int inde
   int pa_frame = g_plan_check ? pa_begin(id) : -1;
   if (name && sp_streq(name, "each_char")) {
     Scope *es = comp_scope_of(c, id);
-    fprintf(stderr, "PBD id %d line %d recvk %d in %s", id, (int)nt_int(nt, id, "node_line", 0), nt_kind(nt, recv), es && es->name ? es->name : "-");
+    fprintf(stderr, "PBD ie %d emitting %d ", g_cg.self.ie_class_id, g_cg.self.emitting_class_id); fprintf(stderr, "PBD id %d line %d recvk %d in %s", id, (int)nt_int(nt, id, "node_line", 0), nt_kind(nt, recv), es && es->name ? es->name : "-");
     if (es && es->class_id >= 0) fprintf(stderr, " of %s", c->classes[es->class_id].name);
     for (int i = 0; i < nc; i++) { fprintf(stderr, " | %s help %d own %d", c->classes[cand[i]].name, call_target(c, -1, cand[i], "__to_enum#each_char", CT_OWN | CT_SHARED, NULL), call_target(c, -1, cand[i], "each_char", CT_METHODS, NULL)); }
     fprintf(stderr, "\n");

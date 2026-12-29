@@ -3848,7 +3848,7 @@ __attribute__((noreturn)) void unsupported(Compiler *c, int id, const char *what
      diagnostic, the caller just drops this arm. */
   if (g_unsup.probe) longjmp(g_unsup.recover, 1);
   { const char *nm_ = nt_str(c->nt, id, "name");
-    fprintf(stderr, "UNS id %d %s emitting %d %s target %d type %d\n", id, nm_ ? nm_ : "-", g_cg.self.emitting_class_id, g_cg.self.emitting_class_id >= 0 ? c->classes[g_cg.self.emitting_class_id].name : "-", nm_ && g_cg.self.emitting_class_id >= 0 ? call_target(c, id, g_cg.self.emitting_class_id, nm_, CT_METHODS, NULL) : -2, (int)comp_ntype(c, id));
+    fprintf(stderr, "UNS ie %d %s user %d\n", g_cg.self.ie_class_id, g_cg.self.ie_class_id >= 0 ? c->classes[g_cg.self.ie_class_id].name : "-", cplan_user(c, id).mi); fprintf(stderr, "UNS id %d %s emitting %d %s target %d type %d\n", id, nm_ ? nm_ : "-", g_cg.self.emitting_class_id, g_cg.self.emitting_class_id >= 0 ? c->classes[g_cg.self.emitting_class_id].name : "-", nm_ && g_cg.self.emitting_class_id >= 0 ? call_target(c, id, g_cg.self.emitting_class_id, nm_, CT_METHODS, NULL) : -2, (int)comp_ntype(c, id));
     const int *par = comp_parent_map(c); int p_ = id; for (int q = 0; q < 14 && p_ >= 0; q++, p_ = par[p_]) fprintf(stderr, "UNS  up %d kind %d line %d %s\n", p_, nt_kind(c->nt, p_), (int)nt_int(c->nt, p_, "node_line", 0), nt_str(c->nt, p_, "name") ? nt_str(c->nt, p_, "name") : ""); }
   refuse_at(c, id);
   /* Ruby-map the diagnostic (#1338): a codegen gap reports against the source
