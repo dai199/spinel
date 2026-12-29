@@ -40157,12 +40157,12 @@ static int splat_dyn_arm_range(Compiler *c, int id, const char *name, int with_b
      splat_builtin_spec_range; by an instance's method of the name its last arm handed the Array over as the path) */
   if (splat_recv_builtin_const(c, id) && builtin_cmethod_span(const_recv_builtin_name(c, nt_ref(c->nt, id, "receiver")), name, &l, &h))
     return 0;
-  /* (a receiverless arm of a Kernel function that takes no block, `throw`
-     or `exit` behind `send(*args, &b)`, ignores the block as CRuby does:
+  /* (Kernel's own function, `throw` or `abort`, which no class has a method of: `r.send(name, *args)` reaches it
+     as a private method, so its counts are the arm's. One that takes no block ignores the send's, as CRuby does:
      the blockless counts are its counts) */
   if (!(name[0] >= 'A' && name[0] <= 'Z' && builtin_kernel_fn_span(name, with_block, &l, &h)) &&
       !builtin_name_arity_span(name, with_block, &l, &h) &&
-      !(with_block && nt_ref(c->nt, id, "receiver") < 0 &&
+      !((nt_ref(c->nt, id, "receiver") < 0 ? with_block : kernel_private_method(name)) &&
         (builtin_kernel_fn_span(name, 0, &l, &h) || kernel_fn_few_counts(name, &l, &h)))) return 0;
   int v = 0;
   /* (a find with no block has an arm for each count: its receiver may be an Array, which raises ArgumentError past one
