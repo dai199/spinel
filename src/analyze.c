@@ -44280,8 +44280,8 @@ static int desugar_mutator_recv_rebind(Compiler *c) {
 /* A path into a container, for the Symbols psb_collect reads out of it: one step a nibble, the outermost lowest, so
    that no path (0) is the value itself. An element of any index (a Hash's value), the item an iterator yields (a
    Hash's [key, value]), a Hash's key, the first of the values an iterator yields apart (`h.select { |k| }`, an
-   Array's element), and the element at one index. */
-enum { PS_ELEM = 1, PS_ITEM, PS_KEY, PS_FIRST, PS_AT0, PS_MAX = 15 };
+   Array's element), the value a Hash holds under the key PsbSyms.named, and the element at one index. */
+enum { PS_ELEM = 1, PS_ITEM, PS_KEY, PS_FIRST, PS_NAMED, PS_AT0, PS_MAX = 15 };
 static inline int ps_at(int i) { return PS_AT0 + i <= PS_MAX ? PS_AT0 + i : PS_ELEM; }
 /* prefix's steps, then path's; -1 where they are too many to hold */
 static int ps_cat(int prefix, int path) {
@@ -44301,12 +44301,13 @@ typedef struct {
   int wide; int widened;
   int path[63]; int npath;   /* the paths followed, for psb_visit_mode */
   int part;   /* inside a value taken apart: see psb_unread */
+  const char *named;   /* the key PS_NAMED stands for: the first one the query reads by, for the whole of it */
   VoMemo memo;   /* visit/cycle/revisit dominance per (node/local/ivar/const/method/mut, elems, spec, spec_call) */
 } PsbSyms;
 
 static void psb_syms_init(PsbSyms *s) {
   s->n = 0; s->dyn = 0; s->npv = 0; s->nguess = 0; s->spec = 0; s->spec_call = -1;
-  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->op = 0; s->wide = 0; s->widened = 0; s->npath = 0; s->part = 0;
+  s->nodone = 0; s->obusy = -1; s->nvguess = 0; s->hash = 0; s->op = 0; s->wide = 0; s->widened = 0; s->npath = 0; s->part = 0; s->named = NULL;
   vo_memo_init_collect(&s->memo);
 }
 /* a value the walk does not read may be a Symbol made at run time. Not where it is only a part of what a block takes
@@ -44975,6 +44976,76 @@ static void psb_param_args(Compiler *c, int node, const char *vn, int elems, Psb
       if (plain) psb_collect(c, av[pos + 1], elems, s, depth + 1);
     }
 }
+/* The key a node writes, `:k` or `"k"`, else NULL */
+static const char *psb_key_text(const NodeTable *nt, int key) {
+  NodeKind k = nt_kind(nt, key);
+  return k == NK_SymbolNode ? nt_str(nt, key, "value") : k == NK_StringNode ? nt_str(nt, key, "content") : NULL;
+}
+/* Is what stands under the key node another key's value than the one the path st reads? Only between two keys written
+   out: one the run gives may be any, and `:k` and `"k"` are one key to a Hash of indifferent access. */
+static int psb_other_key(const NodeTable *nt, int key, int st, const PsbSyms *s) {
+  const char *t = st == PS_NAMED && s->named ? psb_key_text(nt, key) : NULL;
+  return t && !sp_streq(t, s->named);
+}
+/* The step of a read by key: the named one's, where the query reads by no other key. `opts[:as_json]` read as any
+   value of opts took every Symbol of the program's option Hashes for a block, each an arm of a send. */
+static int psb_key_step(const NodeTable *nt, int key, PsbSyms *s) {
+  const char *t = psb_key_text(nt, key);
+  if (!t) return PS_ELEM;
+  if (!s->named) s->named = t;
+  return sp_streq(s->named, t) ? PS_NAMED : PS_ELEM;
+}
+/* The bindings of the local vn of scope si to a part of another value, copied into *out (the caller frees it) */
+static int psb_iter_params(Compiler *c, int si, const char *vn, PsbIterParam **out) {
+  struct PsbIndex *ix = psb_idx(c);
+  int lo = 0, hi = ix->pip_n, n = 0;
+  while (lo < hi) {
+    int mid = lo + (hi - lo) / 2;
+    if (ix->pip[mid].scope < si || (ix->pip[mid].scope == si && strcmp(ix->pip[mid].name, vn) < 0)) lo = mid + 1;
+    else hi = mid;
+  }
+  while (lo + n < ix->pip_n && ix->pip[lo + n].scope == si && sp_streq(ix->pip[lo + n].name, vn)) n++;
+  *out = n ? sp_xmalloc(sizeof **out * (size_t)n) : NULL;
+  if (n) memcpy(*out, ix->pip + lo, sizeof **out * (size_t)n);
+  return n;
+}
+/* `from.each { |k, v| to[k] = v }`: what the read by name of `to` finds is what one of `from` does. k (or k.to_sym,
+   k.to_s: the text is the same) and v must be the two parts of one item, bound there alone and never written; else 0,
+   and v is followed as any value. */
+static void psb_collect_bound(Compiler *c, const PsbIterParam *p, int elems, PsbSyms *s, int depth);
+static int psb_collect_copied_pair(Compiler *c, int key, int val, int in, PsbSyms *s, int depth) {
+  const NodeTable *nt = c->nt;
+  if (nt_kind(nt, key) == NK_CallNode && nt_ref(nt, key, "arguments") < 0 && nt_ref(nt, key, "block") < 0 &&
+      (sp_streq(nt_str(nt, key, "name"), "to_s") || is_symbol_conversion(nt_str(nt, key, "name")))) key = nt_ref(nt, key, "receiver");
+  int si = psb_node_scope(c, val);
+  if (in || si < 0 || si >= c->nscopes || psb_node_scope(c, key) != si || nt_kind(nt, key) != NK_LocalVariableReadNode ||
+      nt_kind(nt, val) != NK_LocalVariableReadNode) return 0;
+  const char *nm[2] = { nt_str(nt, key, "name"), nt_str(nt, val, "name") };
+  for (int i = 0; i < 2; i++) {
+    LocalVar *lv = nm[i] ? scope_local(&c->scopes[si], nm[i]) : NULL;
+    if (!lv || (lv->is_param && !lv->is_block_param) || comp_lvw_first_sc(c, si, nm[i]) >= 0) return 0;
+  }
+  PsbIterParam *kp = NULL, *vp = NULL;
+  int nk = psb_iter_params(c, si, nm[0], &kp), nv = psb_iter_params(c, si, nm[1], &vp), at = -1, one = 1;
+  for (int i = 0; i < nv && one; i++) {
+    if (at >= 0 && vp[i].call != vp[at].call) one = 0;
+    if (vp[i].kind == PSB_OF_VALUE && !vp[i].rest && vp[i].path == (PS_ITEM | ps_at(1) << 4)) at = i;
+  }
+  int paired = 0;
+  for (int i = 0; i < nk && one; i++) {
+    if (at < 0 || kp[i].call != vp[at].call) one = 0;
+    else if (kp[i].kind == PSB_OF_VALUE && !kp[i].rest && kp[i].src == vp[at].src && kp[i].path == (PS_ITEM | ps_at(0) << 4)) paired = 1;
+  }
+  if (one && paired)
+    for (int i = 0; i < nv; i++) {
+      if (i != at) { psb_collect_bound(c, &vp[i], in, s, depth); continue; }
+      s->part++;
+      psb_collect(c, vp[i].src, PS_ITEM | PS_NAMED << 4, s, depth + 1);
+      s->part--;
+    }
+  free(kp); free(vp);
+  return one && paired;
+}
 static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, int by_class, int elems, PsbSyms *s, int depth) {
   const NodeTable *nt = c->nt;
   /* (a container its own stores reach again, `h[:cycle] = h`, is followed
@@ -45016,10 +45087,12 @@ static void psb_mutations(Compiler *c, int recv_kind, const char *vn, int key, i
       else if (blk >= 0) { psb_unread(s); }
       else if (ac > 0) psb_collect(c, av[0], in, s, depth + 1);
     } else if (sp_streq(nm, "[]=") || sp_streq(nm, "store")) {
+      if (ac == 2 && psb_other_key(nt, av[0], part ? part : st, s)) continue;
+      if (ac == 2 && st == PS_NAMED && psb_collect_copied_pair(c, av[0], av[1], in, s, depth)) continue;
       if (ac > 0 && st != PS_KEY && st != PS_FIRST) psb_collect(c, av[ac - 1], in, s, depth + 1);
       if (ac > 0 && part && part != PS_AT0) psb_collect(c, av[ac - 1], in >> 4, s, depth + 1);
       if (ac > 1 && (st == PS_KEY || st == PS_FIRST)) psb_collect(c, av[0], in, s, depth + 1);
-      if (ac > 1 && part && part <= PS_AT0) psb_collect(c, av[0], in >> 4, s, depth + 1);
+      if (ac > 1 && part && part <= PS_AT0 && part != PS_NAMED) psb_collect(c, av[0], in >> 4, s, depth + 1);
     } else if (sp_streq(nm, "<<") || sp_streq(nm, "push") || sp_streq(nm, "append") || sp_streq(nm, "unshift") ||
                sp_streq(nm, "prepend") || sp_streq(nm, "insert")) {
       for (int k = sp_streq(nm, "insert") ? 1 : 0; k < ac; k++) psb_collect(c, av[k], in, s, depth + 1);
@@ -45258,7 +45331,8 @@ static void psb_collect_container(Compiler *c, int node, const char *nm, int ele
   const int *av = nt_call_args(nt, node, &an);
   if (rv < 0) return;
   if (str_in(nm, elem)) {
-    int in_all = ps_cat(PS_ELEM, elems);
+    int by_key = an > 0 && (an == 1 || sp_streq(nm, "fetch")) && (sp_streq(nm, "[]") || sp_streq(nm, "fetch") || sp_streq(nm, "delete") || sp_streq(nm, "dig"));
+    int in_all = ps_cat(by_key ? psb_key_step(nt, av[0], s) : PS_ELEM, elems);
     for (int k = 1; k < an && sp_streq(nm, "dig") && in_all > 0; k++) in_all = ps_cat(PS_ELEM, in_all);
     psb_collect(c, rv, in_all, s, depth + 1);
     if (elems && (an > 1 || (an == 1 && nt_kind(nt, av[0]) == NK_RangeNode))) psb_collect(c, rv, elems, s, depth + 1);
@@ -45291,6 +45365,7 @@ static void psb_collect_literal(Compiler *c, int node, int elems, PsbSyms *s, in
   const int *els = nt_arr(nt, node, "elements", &en);
   if (nt_kind(nt, node) == NK_ArrayNode) {
     if (st == PS_KEY) return;
+    if (st == PS_NAMED && en == 2 && psb_other_key(nt, els[0], st, s)) return;   /* (a pair of a Hash's items) */
     for (int e = 0, any = st < PS_AT0; e < en; e++) {
       if (nt_kind(nt, els[e]) == NK_SplatNode) {
         psb_collect(c, nt_ref(nt, els[e], "expression"), ps_cat(PS_ITEM, in), s, depth + 1);
@@ -45302,13 +45377,13 @@ static void psb_collect_literal(Compiler *c, int node, int elems, PsbSyms *s, in
   }
   /* the key and the value of an item, a pair */
   int part = st == PS_ITEM ? in & 15 : 0, of = st == PS_ITEM ? in >> 4 : in;
-  int key = st == PS_KEY || st == PS_FIRST || (part && (part < PS_AT0 || part == PS_AT0));
-  int val = st == PS_ELEM || (part && (part < PS_AT0 || part == PS_AT0 + 1));
+  int key = st == PS_KEY || st == PS_FIRST || (part && part != PS_NAMED && (part < PS_AT0 || part == PS_AT0));
+  int val = st == PS_ELEM || st == PS_NAMED || (part && (part < PS_AT0 || part == PS_AT0 + 1));
   for (int e = 0; e < en; e++) {
     if (nt_kind(nt, els[e]) == NK_AssocSplatNode) psb_collect(c, nt_ref(nt, els[e], "value"), elems, s, depth + 1);
     if (nt_kind(nt, els[e]) != NK_AssocNode) continue;
     if (key) psb_collect(c, nt_ref(nt, els[e], "key"), of, s, depth + 1);
-    if (val) psb_collect(c, nt_ref(nt, els[e], "value"), of, s, depth + 1);
+    if (val && !psb_other_key(nt, nt_ref(nt, els[e], "key"), part ? part : st, s)) psb_collect(c, nt_ref(nt, els[e], "value"), of, s, depth + 1);
   }
 }
 
@@ -45360,7 +45435,7 @@ static void psb_collect(Compiler *c, int node, int elems, PsbSyms *s, int depth)
     if (k >= 0 && k < c->nclasses) {
       for (int i = 0; i < c->classes[k].nmembers; i++) {
         psb_collect_ivar(c, c->classes[k].ivars[i], k, in, s, depth + 1);
-        if ((in & 15) == PS_AT0 + 1) psb_collect_ivar(c, c->classes[k].ivars[i], k, in >> 4, s, depth + 1);
+        if ((in & 15) == PS_AT0 + 1 || (in & 15) == PS_NAMED) psb_collect_ivar(c, c->classes[k].ivars[i], k, in >> 4, s, depth + 1);
       }
       return;
     }
