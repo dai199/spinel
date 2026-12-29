@@ -45664,7 +45664,7 @@ static int psb_weak_symbols(Compiler *c, int node, const char **names, int max) 
     psb_syms_init(&own);
     own.by_key = 1;
     psb_collect(c, node, 0, &own, 0);
-    if (own.dyn || own.op || own.n > 0) n = 0;
+    if (own.dyn || own.op) n = 0;   /* PROBE: the found names alone, of this key too */
     psb_syms_free(&own);
   }
   for (int i = 0; i < n; i++) names[i] = any.v[i];
