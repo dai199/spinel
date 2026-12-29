@@ -23059,6 +23059,18 @@ static int lr_walk_versions(Compiler *c, LoadRecord *r, int k) {
         builtin |= a == i && nv && is_builtin_reopen(c->classes[a].name);
       }
       if (n < 2) continue;
+      { /* DEBUG ONLY */
+        static int dn = 0;
+        if (dn++ < 60) {
+          fprintf(stderr, "WALKS class=%s enum=%d chain:", class_ruby_name(c, i), comp_enum_reaches(c, i));
+          for (int a2 = i, d2 = 0; a2 >= 0 && d2 < c->nclasses; a2 = c->classes[a2].parent, d2++) {
+            ElabVersion v2[4];
+            int nv2 = elab_history_versions(c, a2, 0, "each", v2, 4);
+            if (nv2) fprintf(stderr, " %s=%d", class_ruby_name(c, a2), nv2);
+          }
+          fprintf(stderr, "\n");
+        }
+      }
       if (comp_enum_reaches(c, i)) r->walks[0] = 1;
       for (int a = i, d = 0; a >= 0 && d < c->nclasses; a = c->classes[a].parent, d++) r->walks[a + 1] = 1;
     }
