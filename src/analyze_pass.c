@@ -19969,7 +19969,8 @@ static void container_block_param_iter_literals(Compiler *c, Scope *sc, const ch
    only for this wbas_gen, and a change found after it is reported to the
    pass, whose next round walks under a new generation. Leaving it out had
    every path into the cycle walk it again. */
-enum { WBA_H_NODE, WBA_H_LOCAL, WBA_H_SELF, WBA_A_NODE, WBA_A_ELEM, WBA_A_ROWS, WBA_A_ROWS_MAX = WBA_A_ROWS + 2, WBA_A_LOCAL, WBA_A_SELF,
+enum { WBA_H_NODE, WBA_H_LOCAL, WBA_H_UPC, WBA_H_SELF, WBA_A_NODE, WBA_A_ELEM, WBA_A_ROWS, WBA_A_ROWS_MAX = WBA_A_ROWS + 2, WBA_A_LOCAL, WBA_A_SELF,
+       WBA_A_UPC,   /* (it and WBA_H_UPC: unseen_proc_call_values, by position) */
        WBA_A_WALKS /* + a store walk's slot, STORE_WALK */ };
 typedef struct { signed char kind, depth; int id; const void *ptr; TyKind a, b; } WbActive;
 static WbActive wb_active[128];
@@ -20735,6 +20736,10 @@ enum { SW_CALLERS, SW_CALLEES, SW_NAMES, SW_ATTRS, SW_INNER, SW_COUNT, STORE_LEV
 enum { WBAS_WALKS = 5, WBAS_KINDS = WBAS_WALKS + SW_COUNT * STORE_LEVELS };
 static struct { int cap; WbasRec *rec; } wbas_memo[WBAS_KINDS];
 static struct { int cap, used; const LocalVar **key; WbasRec *rec; } wbas_lmemo;
+/* unseen_proc_call_values' visits, by the argument's position, a rest's apart: they are the same calls whichever
+   block's parameter stands there */
+enum { UPC_POS = 16 };
+static struct { WbasRec arr[UPC_POS + 1]; WbhsRec hash[UPC_POS + 1]; } upc_memo;
 /* the generation container_literals keeps an answer that read a type under: 0 outside infer_param_types' shared walks
    and a walk from outside them (wbas_walks), whose writes end its generation as theirs do */
 static int wbas_walks;
@@ -20746,6 +20751,7 @@ static void wbas_touch(void) {
     for (int i = 0; i < wbas_lmemo.cap; i++) wbas_lmemo.rec[i].gen = 0;
     for (int i = 0; i < wbhs_memo.cap; i++) wbhs_memo.rec[i].gen = 0;
     for (int i = 0; i < wbhs_lmemo.cap; i++) wbhs_lmemo.rec[i].gen = 0;
+    memset(&upc_memo, 0, sizeof upc_memo);
     wbas_gen_next = 1;
   }
   wbas_gen = wbas_gen_next;
@@ -21080,6 +21086,7 @@ static void upc_index(Compiler *c) {
   if (upc.nt == nt && upc.count == nt->count && upc.ver == nt->version && upc.edits == nt->edits) return;
   upc.nt = nt; upc.count = nt->count; upc.ver = nt->version; upc.edits = nt->edits;
   upc.n = 0;
+  memset(&upc_memo, 0, sizeof upc_memo);
   static const char *const runs[] = { "call", "[]", "yield", "===" };
   for (int q = 0; q < 4; q++)
     for (int u = an_calls_named_first(c, runs[q]); u >= 0; u = an_calls_named_next(u)) {
@@ -21124,18 +21131,31 @@ static int upc_runs_proc(Compiler *c, int i) {
 /* #10058's rule where a block's or a literal's runs are out of sight (bp_holder_out_of_sight): the arrays a call
    running a Proc (`f.call(a)`, `f[a]`, `f.yield(a)` on a Proc, a curried one or a boxed value that may be a Proc) hands in the
    parameter's place are the general Array where they are built, as the arrays any path inference does not
-   follow are. Which Proc a call runs is not followed: every such call hands it. */
-static int unseen_proc_call_values(Compiler *c, Scope *sc, const char *nm, int rest, BlockValueVisit visit, void *ctx) {
+   follow are. Which Proc a call runs is not followed: every such call hands it.
+   So the calls are the same for each parameter in the same place: a visit of a position that changed nothing is noted
+   as a value's is (wbas_memo), with the kinds it carried (a Hash's key and value, or an Array's element) and its depth. */
+typedef struct { int hash; TyKind k, v; int depth; } UpcAsk;
+static int upc_slot(int rest, int at) { return rest ? UPC_POS : at < UPC_POS ? at : -1; }
+static int upc_held(const UpcAsk *q, int slot) {
+  if (slot < 0) return 0;
+  return (q->hash ? wbhs_rec_holds(&upc_memo.hash[slot], q->k, q->v, q->depth) : wbas_rec_holds(&upc_memo.arr[slot], q->k, q->depth)) ||
+         wb_active_has(q->hash ? WBA_H_UPC : WBA_A_UPC, slot, NULL, q->k, q->v, q->depth);
+}
+static int unseen_proc_call_values(Compiler *c, Scope *sc, const char *nm, int rest, const UpcAsk *q, BlockValueVisit visit, void *ctx) {
   const NodeTable *nt = c->nt;
   int si = (int)(sc - c->scopes), pos[8], np = 0, ch = 0;
   for (int e = bp_ix_first(c, nm, si); e >= 0 && np < 8; e = bp_ix.next[e]) {
     if (bp_ix.scope[e] != si || (bp_ix.pos[e] == BLOCK_REST) != rest || !sp_streq(bp_ix.name[e], nm)) continue;
     if (!bp_holder_out_of_sight(c, bp_ix.call[e])) continue;
+    upc_index(c);
     int at = rest ? 0 : bp_ix.pos[e], seen = 0;
     for (int i = 0; i < np; i++) seen |= pos[i] == at;
-    if (!seen) pos[np++] = at;
+    if (!seen && !upc_held(q, upc_slot(rest, at))) pos[np++] = at;
   }
-  if (np) upc_index(c);
+  if (!np) return 0;
+  unsigned gen = wbas_gen;
+  int stops = wbhs_by_name_stops, pushed[8];
+  for (int i = 0; i < np; i++) pushed[i] = wb_active_push(q->hash ? WBA_H_UPC : WBA_A_UPC, upc_slot(rest, pos[i]), NULL, q->k, q->v, q->depth);
   for (int e = 0; np && e < upc.n; e++) {
     if (upc.gen[e] == wbas_gen && !upc.runs[e]) continue;   /* (asked in this generation: no Proc) */
     int ac = 0; const int *av = nt_call_args(nt, upc.id[e], &ac);
@@ -21153,13 +21173,20 @@ static int unseen_proc_call_values(Compiler *c, Scope *sc, const char *nm, int r
       if (!splat && pos[i] < ac) ch |= visit(c, av[pos[i]], BV_WHOLE, ctx);
     }
   }
+  for (int i = np; i-- > 0; ) wb_active_pop(pushed[i]);
+  for (int i = 0; i < np && !ch && gen == wbas_gen; i++) {
+    int slot = upc_slot(rest, pos[i]);
+    if (slot < 0) continue;
+    if (!q->hash) wbas_rec_put(&upc_memo.arr[slot], q->k, q->depth);
+    else if (wbhs_by_name_stops == stops) wbhs_rec_put(&upc_memo.hash[slot], q->k, q->v, q->depth);
+  }
   return ch;
 }
 static int widen_block_param_arrays(Compiler *c, Scope *sc, const char *nm, TyKind elem, int depth) {
   if (depth > 6) return 0;
   WbpCtx x = { elem, depth };
   return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_array, &x) |
-         unseen_proc_call_values(c, sc, nm, 0, wbp_array, &x);
+         unseen_proc_call_values(c, sc, nm, 0, &(UpcAsk){ 0, elem, TY_UNKNOWN, depth }, wbp_array, &x);
 }
 /* The Hashes that bind boxed block parameter nm, written as a Hash
    (`proc { |t| t[:k] = 2 }`): each takes the key and the value, as a
@@ -21227,7 +21254,7 @@ static int widen_iter_param_hash_stores(Compiler *c, Scope *sc, const char *nm, 
 static int widen_block_param_hash_args(Compiler *c, Scope *sc, const char *nm, TyKind hk, TyKind hv, int depth) {
   if (depth > 6) return 0;
   WbhCtx x = { hk, hv, depth };
-  return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_hash, &x) | unseen_proc_call_values(c, sc, nm, 0, wbp_hash, &x) |
+  return block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_hash, &x) | unseen_proc_call_values(c, sc, nm, 0, &(UpcAsk){ 1, hk, hv, depth }, wbp_hash, &x) |
          widen_iter_param_hash_stores(c, sc, nm, hk, hv, depth);
 }
 /* The read of boxed local `nm` of scope `sc` (widen_boxed_array_sources):
@@ -22363,7 +22390,7 @@ static int widen_param_elem_sources(Compiler *c, int r, int ix, TyKind elem, int
   if (!lv || lv->rbs_seeded) return 0;
   if (lv->is_block_param) {
     WbpCtx x = { elem, depth };
-    return block_param_index_values(c, sc, nm, 1, ix, wbp_array, &x) | unseen_proc_call_values(c, sc, nm, 1, wbp_array, &x) |
+    return block_param_index_values(c, sc, nm, 1, ix, wbp_array, &x) | unseen_proc_call_values(c, sc, nm, 1, &(UpcAsk){ 0, elem, TY_UNKNOWN, depth }, wbp_array, &x) |
            block_param_index_values(c, sc, nm, 0, ELEM_ANY, wbp_elem, &x);
   }
   /* a method's `**opts` records it as its rest does, for any key */
