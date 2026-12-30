@@ -5442,7 +5442,14 @@ TyKind infer_call(Compiler *c, int id) {
      arm takes: a Hash's `none? { }` loop beside a class's `none?` answering
      a Symbol was read as the box and assigned its Boolean to the slot. */
   /* The module's own method can return a different type from Enumerable's. */
-  if (!an_builtin_only && nt_int(c->nt, id, "enum_cls_own", 0) && nt_ref(c->nt, id, "block") >= 0) return TY_POLY;
+  if (!an_builtin_only && nt_int(c->nt, id, "enum_cls_own", 0) && nt_ref(c->nt, id, "block") >= 0) {
+    /* (while the receiver may be one. Where it was typed since as an Array, or is the constant of a class compared with
+       ahead of the call, `r == GC ? GC.count { } : r.count { }`, the emitter writes what that receiver answers alone) */
+    int cr = nt_ref(c->nt, id, "receiver");
+    TyKind crt = cr >= 0 ? comp_ntype(c, cr) : TY_UNKNOWN;
+    if (!(cr >= 0 && nt_is_const_ref_kind(nt_kind(c->nt, cr))) &&
+        (crt == TY_POLY || crt == TY_UNKNOWN || face_active() || view_depth() > 0)) return TY_POLY;
+  }
   if (!an_builtin_only &&nt_int(c->nt, id, "enum_own", 0)) {
     /* a receiver typed since as an Array (`nested = a.map.with_index { }`)
        is no class's instance: with a block the arm is Array's own loop, as
