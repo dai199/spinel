@@ -72238,7 +72238,14 @@ static int mm_defs_side_by_side(const NodeTable *nt, const int *parent, int def,
 /* Is id, a call on self in a class method of class k, one that k's method_missing takes: a name no method of Object's,
    Kernel's or Module's has, nor a class method of a class below k (self may be that class), and a hook that is there
    from the first time the method can run? */
+static int mm_cmethod_hook_call1(Compiler *c, int id, int k, const char *nm, const int *parent);
 static int mm_cmethod_hook_call(Compiler *c, int id, int k, const char *nm, const int *parent) {
+  int r = mm_cmethod_hook_call1(c, id, k, nm, parent);
+  static int asked; asked++;
+  if (r) { const Scope *z = comp_scope_of(c, id); fprintf(stderr, "ZH %s in %s.%s copy=%d asked=%d\n", nm, c->classes[k].name, z ? z->name : "?", z ? z->is_cmethod_copy : -1, asked); }
+  return r;
+}
+static int mm_cmethod_hook_call1(Compiler *c, int id, int k, const char *nm, const int *parent) {
   const NodeTable *nt = c->nt;
   const Scope *cm = NULL;
   if (k == c->toplevel_class || cplan_site_self_class(c, id, &cm) != k || !cm || !cm->is_cmethod) return 0;
