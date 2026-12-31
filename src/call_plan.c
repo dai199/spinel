@@ -24578,6 +24578,7 @@ static int ct_new_initializers(Compiler *c, int id, int *out) {
    candidates without walking every scope; both are dropped together. */
 enum { CT_NONE = -2 };
 static int *g_ct_n, *g_ct_off, g_ct_cap;
+static unsigned *g_ct_was;   /* (the call an answer was made for, ct_call_stamp) */
 static int *g_ct_pool, g_ct_npool, g_ct_poolcap;
 static int *g_ct_idx, g_ct_nidx;
 static Compiler *g_ct_c;
@@ -25443,6 +25444,18 @@ int cplan_record_hook_classes(Compiler *c, int id, int recv, CplanRecordHooks *o
 static int g_ct_depth;
 int cplan_targets_unsettled(void) { return g_ct_unsettled; }
 
+/* The call id as it stands: its name, its parts and its receiver's type, which a pass may rewrite or settle after it
+   was answered (`inject` to __enum_s_inject) */
+static unsigned ct_call_stamp(Compiler *c, int id) {
+  const NodeTable *nt = c->nt;
+  const char *nm = nt_str(nt, id, "name");
+  int r = nt_ref(nt, id, "receiver");
+  unsigned h = (unsigned)nt_kind(nt, id) * 31u + (nm ? (unsigned)sp_strhash(nm) : 0u);
+  h = h * 131u + (unsigned)r;
+  h = h * 131u + (r >= 0 ? (unsigned)comp_ntype(c, r) : 0u);
+  h = h * 131u + (unsigned)nt_ref(nt, id, "arguments");
+  return h * 131u + (unsigned)nt_ref(nt, id, "block");
+}
 static int ct_held(Compiler *c, int id) {
   if (g_ct_depth == 0) g_ct_unsettled = 0;
   if (id < 0 || id >= c->node_cap) return 0;
@@ -25451,6 +25464,7 @@ static int ct_held(Compiler *c, int id) {
     int fresh = g_ct_c != c;
     g_ct_n = (int *)sp_xrealloc(g_ct_n, (size_t)ncap * sizeof *g_ct_n);
     g_ct_off = (int *)sp_xrealloc(g_ct_off, (size_t)ncap * sizeof *g_ct_off);
+    g_ct_was = (unsigned *)sp_xrealloc(g_ct_was, (size_t)ncap * sizeof *g_ct_was);
     for (int i = fresh ? 0 : g_ct_cap; i < ncap; i++) g_ct_n[i] = CT_NONE;
     g_ct_cap = ncap;
     if (fresh) { g_ct_npool = 0; g_ct_nidx = -1; g_ct_drops++; }
@@ -25476,6 +25490,7 @@ static int ct_held(Compiler *c, int id) {
       g_ct_npool += n;
     }
     g_ct_n[id] = n;
+    g_ct_was[id] = ct_call_stamp(c, id);
   }
   return g_ct_n[id];
 }
@@ -42392,9 +42407,9 @@ static int ver_cells_put(Compiler *c) {
   free(made); free(all); free(hz); free(w);
   return nm;
 }
-void ver_memo_drop(Compiler *c) {
+static void ver_answers_free(Compiler *c) {
   c->ver_memo_gen++;
-  /* (and the cached user/refuse/limits plans, poly arms, entries, and targets
+  /* (and the cached user/refuse/limits plans, poly arms and entries
      that bind those versions; kept arm/message buffers stay with Compiler) */
   struct CplanMemo *m = c->cplan_memo;
   if (m) {
@@ -42409,7 +42424,6 @@ void ver_memo_drop(Compiler *c) {
     m->ce.nt = NULL;
     m->ce.npool = 0;
   }
-  if (g_ct_c == c) cplan_targets_drop();
   free(c->ver_memo);
   c->ver_memo = NULL;
   c->ver_memo_cap = c->ver_memo_n = 0;
@@ -42433,6 +42447,36 @@ void ver_memo_drop(Compiler *c) {
   c->meet_memo = (struct MeetMemo){ NULL, 0 };
   new_sites_free(c);
   attr_facts_free(c);
+}
+void ver_memo_drop(Compiler *c) {
+  ver_answers_free(c);
+  if (g_ct_c == c) cplan_targets_drop();   /* (they bind those versions too) */
+}
+/* The target answers held of the calls under node id forgotten: whether there were any */
+static int ct_forget_under(Compiler *c, int id) {
+  int held = id < g_ct_cap && g_ct_n[id] != CT_NONE, ch;
+  if (held) g_ct_n[id] = CT_NONE;
+  for (NtChildIter it = nt_children(c->nt, id); nt_child_next(c->nt, &it, &ch); ) held |= ct_forget_under(c, ch);
+  return held;
+}
+/* See call_plan.h. */
+void ver_memo_drop_kept(Compiler *c, const int *calls, int n) {
+  static int nscopes;
+  static unsigned edits;
+  ver_answers_free(c);
+  if (g_ct_c != c) return;
+  int held = 0;
+  if (nscopes != c->nscopes || edits != c->scope_edit_gen) {
+    /* (a method made since, a copy of one for the types a call hands it, may be what a call reaches now) */
+    nscopes = c->nscopes; edits = c->scope_edit_gen;
+    cplan_targets_drop();
+    return;
+  }
+  for (int i = 0; i < n; i++) held |= ct_forget_under(c, nt_ref(c->nt, calls[i], "block"));
+  /* (and those made for the call as it was before a pass rewrote it, or its receiver took the type it has now) */
+  for (int id = 0; id < g_ct_cap; id++)
+    if (g_ct_n[id] != CT_NONE && g_ct_was[id] != ct_call_stamp(c, id)) { g_ct_n[id] = CT_NONE; held = 1; }
+  if (held) g_ct_drops++;
 }
 static int ver_late_key_cmp(const struct VerLate *x, const struct VerLate *y) {
   int d = strcmp(x->name, y->name);
