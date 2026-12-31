@@ -42886,6 +42886,7 @@ void ver_memo_drop_kept(Compiler *c, const int *calls, int n) {
   if (m->ct.kept_nscopes != c->nscopes || m->ct.kept_edits != c->scope_edit_gen) {
     /* (a method made since, a copy of one for the types a call hands it, may be what a call reaches now) */
     m->ct.kept_nscopes = c->nscopes; m->ct.kept_edits = c->scope_edit_gen;
+    fprintf(stderr, "ZFULL\n");
     cplan_targets_drop();
     return;
   }
@@ -42895,7 +42896,19 @@ void ver_memo_drop_kept(Compiler *c, const int *calls, int n) {
   for (int id = 0; id < m->ct.cap; id++)
     if (m->ct.n[id] != CT_NONE && m->ct.was[id] != ct_call_stamp(c, id)) { m->ct.n[id] = CT_NONE; held = 1; }
   if (held) g_ct_drops++;
-  m->ct.drops = g_ct_drops; m->ct.ver_memo_gen = c->ver_memo_gen;   /* (the rest are this version's) */
+  m->ct.drops = g_ct_drops; m->ct.ver_memo_gen = c->ver_memo_gen;
+  { int asked = 0, stale = 0, cap = m->ct.cap;
+    for (int id = 0; id < cap; id++) {
+      int o = m->ct.n[id], t[CPT_MAX], old[CPT_MAX];
+      if (o == CT_NONE) continue;
+      if (o > 0) memcpy(old, m->ct.pool + m->ct.off[id], (size_t)o * sizeof *old);
+      int w = ct_resolve_fresh(c, id, t);
+      if (g_ct_unsettled) continue;
+      asked++;
+      if (w != o || (o > 0 && memcmp(old, t, (size_t)o * sizeof *old))) {
+        stale++; fprintf(stderr, "ZS id=%d %s held=%d now=%d\n", id, nt_str(c->nt, id, "name") ? nt_str(c->nt, id, "name") : "?", o, w); }
+    }
+    fprintf(stderr, "ZSUM asked=%d stale=%d\n", asked, stale); }
 }
 static int ver_late_key_cmp(const struct VerLate *x, const struct VerLate *y) {
   int d = strcmp(x->name, y->name);
