@@ -72239,6 +72239,7 @@ static int mm_defs_side_by_side(const NodeTable *nt, const int *parent, int def,
    Kernel's or Module's has, nor a class method of a class below k (self may be that class), and a hook that is there
    from the first time the method can run? */
 static int mm_cmethod_hook_call(Compiler *c, int id, int k, const char *nm, const int *parent) {
+  if (c) return 0;
   const NodeTable *nt = c->nt;
   const Scope *cm = NULL;
   if (k == c->toplevel_class || cplan_site_self_class(c, id, &cm) != k || !cm || !cm->is_cmethod) return 0;
