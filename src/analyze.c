@@ -32164,7 +32164,14 @@ static void psb_yields_of(Compiler *c, int sc, int path, PsbSyms *s, int depth) 
   /* (copied out: the walk may rebuild the index) */
   int ybuf[16], *ys = ybuf, cap = 16;
   for (int i = lo; i < ix->pyi_n && ix->pyi[i].scope == sc; i++) psb_vec_push(&ys, &n, &cap, ybuf, ix->pyi[i].yield);
-  for (int i = 0; i < n; i++) psb_passed(c, ys[i], path, s, depth);
+  { static int once; if (!once++) fprintf(stderr, "ZSUM used\n");
+    int k = 0, bad = 0;
+    NT_FOREACH_KIND(c->nt, NK_YieldNode, y) if (psb_node_scope(c, y) == sc) { bad |= k >= n || ys[k] != y; k++; }
+    if (bad || k != n) fprintf(stderr, "ZS list sc=%d had=%d now=%d\n", sc, n, k); }
+  for (int i = 0; i < n; i++) {
+    if (psb_node_scope(c, ys[i]) != sc) fprintf(stderr, "ZS moved sc=%d\n", sc);
+    psb_passed(c, ys[i], path, s, depth);
+  }
   if (ys != ybuf) free(ys);
 }
 static void psb_collect_passed(Compiler *c, const PsbIterParam *p, int path, PsbSyms *s, int depth);
