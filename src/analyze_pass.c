@@ -17345,7 +17345,7 @@ int cmr_opt_begin(Compiler *c) {
   g_cmr_opt = on;
   cl_stale_reset();
   cplan_new_initializers_drop();
-  psb_no_drop();
+  psb_no_begin();
   return on;
 }
 void cmr_opt_iter(int opt) { if (opt) cl_stale_reset(); }
@@ -17369,7 +17369,8 @@ int cmr_opt_exit(Compiler *c, int *opt) {
   int inits = cplan_new_initializers_hold(c), ok = inits && psb_no_hold(c) && cl_stale_hold(c);
   if (!inits && c->an_main) iai_memo_free(c->an_main);   /* (its answers came of the lists) */
   cplan_new_initializers_drop();
-  psb_no_drop();
+  if (ok) psb_no_carry();
+  else psb_no_drop();
   cl_stale_reset();
   container_memo_drop_typed(c);
   /* (and what was inferred off an answer that no longer holds: the iteration afresh derives it again) */
