@@ -2568,6 +2568,13 @@ void mark_ie_rebindable_literals(Compiler *c);
    after mark_ie_rebindable_literals: the block literals such a call hands a method_missing that takes a block,
    which it may keep and another instance_exec run, are rebindable as one handed a method of the name's is */
 void ie_rself_mark_mm_literals(Compiler *c);
+/* Before the body of an instance_eval on a value of builtin class rcls reads its receiver for self: give a literal in it that a later
+   instance_eval(&b) may run its run-time self (ie_rself_literal), with the receiver for a plain call. */
+void ie_rself_mark_spliced(Compiler *c, int body, const char *rcls);
+/* A bare call in a spliced body on a value of builtin class rcls that names a top-level def (a private method of
+   Object) the class does not answer itself: it stays bare, which calls that def, as the receiver's lookup reaches
+   it through Object. */
+int ie_bare_top_def(Compiler *c, int call, const char *nm, const char *rcls);
 /* Compact growable per-node bitset for single-pass transient marks (avoids
    allocating SpNode.i entries and bumping NodeTable.edits). */
 typedef struct { uint64_t *w; int nwords; } SpBitset;

@@ -34140,10 +34140,8 @@ static int ie_subtree_uses_local(const NodeTable *nt, int root, const char *name
   }
   return 0;
 }
-/* A bare call in a spliced body on a value of builtin class rcls that names a top-level def (a private method of
-   Object) the class does not answer itself: it stays bare, which calls that def, as the receiver's lookup reaches
-   it through Object. */
-static int ie_bare_top_def(Compiler *c, int call, const char *nm, const char *rcls) {
+/* See analyze_internal.h. */
+int ie_bare_top_def(Compiler *c, int call, const char *nm, const char *rcls) {
   if (!rcls) return 0;
   int top_mi = call_target(c, call, -1, nm, CT_TOP, NULL);
   if (top_mi < 0 || (c->scopes[top_mi].is_cmethod && c->scopes[top_mi].class_id < 0)) return 0;
@@ -34170,6 +34168,53 @@ static int ie_receiver_read(Compiler *c, int root, const char *tmp) {
   return rd;
 }
 
+/* Call n, its receiver given, as a send of its name: the receiver's own method, and else a top-level def, which is
+   private on it. */
+static void ie_call_by_send(Compiler *c, int n) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  int sym = nt_new_node(nt, "SymbolNode");
+  if (sym < 0) return;
+  int ac = 0; const int *av = nt_call_args(nt, n, &ac);
+  int *nv = sp_xcalloc((size_t)ac + 1, sizeof *nv);
+  nv[0] = sym;
+  for (int i = 0; i < ac; i++) nv[i + 1] = av[i];
+  int na = ast_args(nt, nv, ac + 1);
+  free(nv);
+  comp_grow_node_arrays(c);
+  c->nscope[sym] = c->nscope[na] = c->nscope[n];
+  nt_node_set_str(nt, sym, "value", nt_str(nt, n, "name"));
+  comp_sym_intern(c, nt_str(nt, n, "name"));
+  nt_node_set_str(nt, n, "name", "send");
+  nt_node_set_int(nt, n, "ie_sent", 1);
+  nt_node_set_ref(nt, n, "arguments", na);
+  nt_pass_flag_clear(nt, n, NT_PF_RSELF_VCALL);
+  nt_set_vcall(nt, n, 0);
+}
+/* `__rself_bound ? self.m : m` (ie_rself_give_self) in a literal whose plain call has a fallback self: that self is no
+   instance of the class the literal is written in, whose m the bare one would call, so the call is the self's either
+   way; where a top-level def answers m too (`__rself_bound && self.respond_to?(:m)`), by a send, which finds the self's
+   own m and else the def. */
+static void ie_fallback_calls_self(Compiler *c, int n, int depth) {
+  NodeTable *nt = (NodeTable *)c->nt;
+  if (n < 0 || depth > 200 || nt_is_class_mod_def_kind(nt_kind(nt, n))) return;
+  int pred = nt_kind(nt, n) == NK_IfNode ? nt_ref(nt, n, "predicate") : -1, st = pred >= 0 ? nt_ref(nt, n, "statements") : -1;
+  int asks = pred >= 0 && nt_kind(nt, pred) == NK_AndNode, ns = 0;
+  if (asks) pred = nt_ref(nt, pred, "left");
+  const int *sb = st >= 0 ? nt_arr(nt, st, "body", &ns) : NULL;
+  int on_self = ns == 1 ? sb[0] : -1;
+  if (on_self >= 0 && nt_kind(nt, pred) == NK_CallNode && nt_kind(nt, on_self) == NK_CallNode &&
+      nt_str(nt, pred, "name") && sp_streq(nt_str(nt, pred, "name"), "__rself_bound")) {
+    if (asks) ie_call_by_send(c, on_self);
+    nt_node_reset_keep_loc(nt, n, "ParenthesesNode");
+    nt_node_set_ref(nt, n, "body", st);
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) ie_fallback_calls_self(c, nt_ref_at(nt, n, i), depth + 1);
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *ids = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) { ie_fallback_calls_self(c, ids[j], depth + 1); ids = nt_arr_at(nt, n, i, &m); }
+  }
+}
+
 /* Return the rewritten root as well: a parameter default may be the
    self read itself, with no parent inside the subtree to replace it. */
 static int ie_subtree_retarget(Compiler *c, int root, const char *tmp, const char *rcls, int depth) {
@@ -34185,6 +34230,8 @@ static int ie_subtree_retarget(Compiler *c, int root, const char *tmp, const cha
     int rd = ie_receiver_read(c, root, tmp);
     if (rd < 0) return root;
     nt_node_set_ref(nt, root, "ie_fallback", rd);
+    ie_fallback_calls_self(c, nt_ref(nt, root, "body"), 0);
+    ie_fallback_calls_self(c, nt_ref(nt, root, "parameters"), 0);
     return root;
   }
   int skip = -1;
@@ -34196,7 +34243,17 @@ static int ie_subtree_retarget(Compiler *c, int root, const char *tmp, const cha
       int block = nt_ref(nt, root, "block");
       if (nt_kind(nt, block) == NK_BlockNode) skip = block;
     }
-    if (nm && nt_ref(nt, root, "receiver") < 0 && !ie_call_stays_bare(c, root) && !ie_bare_top_def(c, root, nm, rcls)) {
+    /* (a def the class the body is written in has one of its own beside: bare, the call would be that one's; in a class
+       method the top-level def answers it bare) */
+    Scope *in = comp_scope_of(c, root);
+    int top = nm && nt_ref(nt, root, "receiver") < 0 && !ie_call_stays_bare(c, root) && ie_bare_top_def(c, root, nm, rcls);
+    if (top && in && in->class_id >= 0 && !in->is_cmethod && call_target(c, root, in->class_id, nm, 0, NULL) >= 0) {
+      int rd = ie_receiver_read(c, root, tmp);
+      if (rd < 0) return root;
+      nt_node_set_ref(nt, root, "receiver", rd);
+      ie_call_by_send(c, root);
+    }
+    else if (nm && nt_ref(nt, root, "receiver") < 0 && !ie_call_stays_bare(c, root) && !top) {
       int rd = ie_receiver_read(c, root, tmp);
       if (rd < 0) return root;
       nt_node_set_ref(nt, root, "receiver", rd);
@@ -34922,6 +34979,8 @@ int desugar_instance_eval_builtin(Compiler *c) {
          would strand every user at UNKNOWN forever (#2723) */
       lv->rbs_seeded = 1;
     }
+    /* (a block in it that another instance_eval may run has a self of its own there, whose class may not be known yet) */
+    ie_rself_mark_spliced(c, body, ie_rcls);
     body = ie_subtree_retarget(c, body, tmp, ie_rcls, 0);
     for (int k = 0; k < np; k++)
       if (pdef[k]) pvals[k] = ie_subtree_retarget(c, pvals[k], tmp, ie_rcls, 0);

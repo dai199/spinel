@@ -2807,17 +2807,96 @@ static void ie_rself_mark_literals(Compiler *c) {
     }
     else if (known < 0) nt_node_set_int((NodeTable *)nt, id, "ie_runs_block", 1);
   }
-  NT_FOREACH_KIND(nt, NK_LambdaNode, l) if (l < nlive && live[l]) ie_rself_literal(c, l);
+  /* (one in an instance_eval on a builtin value has its self already: ie_rself_mark_spliced) */
+  NT_FOREACH_KIND(nt, NK_LambdaNode, l) if (l < nlive && live[l] && !nt_int(nt, nt_ref(nt, l, "body"), "ie_rself_lit", 0)) ie_rself_literal(c, l);
   NT_FOREACH_KIND(nt, NK_CallNode, id) {
     if (id >= nlive || !live[id]) continue;
     int blk = nt_ref(nt, id, "block");
-    if (blk >= 0 && sp_bits_test(&kept_blk, blk)) ie_rself_literal(c, blk);
+    if (blk >= 0 && sp_bits_test(&kept_blk, blk) && !nt_int(nt, nt_ref(nt, blk, "body"), "ie_rself_lit", 0)) ie_rself_literal(c, blk);
   }
   sp_bits_free(&kept_blk);
   free(live);
   free(esc);
 }
 
+/* Does call id, its block a literal, keep the block for a later run, whatever its receiver turns out to be? By the
+   receiver's class where it is known; else each method of the name has to, and no builtin may answer it. A block one of
+   them runs in place has the self it is written under. */
+static int ie_call_keeps_block(Compiler *c, int id, const unsigned char *esc, const char *rcls) {
+  const NodeTable *nt = c->nt;
+  int r = nt_ref(nt, id, "receiver");
+  const char *nm = nt_str(nt, id, "name");
+  if (!nm || is_instance_eval_family(nm)) return 0;
+  if (r < 0) {
+    if (sp_streq(nm, "proc") || sp_streq(nm, "lambda")) return 1;
+    int t = ie_bare_top_def(c, id, nm, rcls) ? call_target(c, id, -1, nm, CT_TOP, NULL) : -1;
+    return t >= 0 && esc[t];
+  }
+  int sci = class_recv_static_ci(c, r);
+  if (sp_streq(nm, "new")) return nt_kind(nt, r) == NK_ConstantReadNode && nt_name_is(nt, r, SYM_PROC);
+  TyKind rt = infer_type(c, r);
+  int t = sci >= 0 ? call_target(c, id, sci, nm, CT_CMETHOD, NULL) : ty_is_object(rt) ? call_target(c, id, ty_object_class(rt), nm, 0, NULL) : -1;
+  if (sci >= 0 || ty_is_object(rt)) return t >= 0 && esc[t];
+  if ((rt != TY_UNKNOWN && rt != TY_POLY) || builtin_method_known_any(nm) || builtin_cmethod_known_any(nm)) return 0;
+  int keeps = 0;
+  for (int s = 0; s < c->nscopes; s++) {
+    if (!ie_scope_answers(c, s, nm)) continue;
+    if (!esc[s]) return 0;
+    keeps = 1;
+  }
+  return keeps;
+}
+/* The literals in n that read self and are kept for a later run, n's own statements aside, into ids. */
+static void ie_kept_literals(Compiler *c, int n, const char *rcls, unsigned char **esc, int **ids, int *nids, int *cap, int depth) {
+  const NodeTable *nt = c->nt;
+  if (n < 0 || depth > 200 || nt_is_scope_owner_kind(nt_kind(nt, n))) return;
+  int lit = -1;
+  if (nt_kind(nt, n) == NK_LambdaNode) lit = n;
+  else if (nt_kind(nt, n) == NK_CallNode) {
+    lit = nt_ref(nt, n, "block");
+    if (nt_kind(nt, lit) != NK_BlockNode) lit = -1;
+    /* (a block an instance_eval runs here has a self of its own) */
+    else if (elab_ie_runs_block_now(c, nt_str(nt, n, "name"))) {
+      ie_kept_literals(c, nt_ref(nt, n, "receiver"), rcls, esc, ids, nids, cap, depth + 1);
+      ie_kept_literals(c, nt_ref(nt, n, "arguments"), rcls, esc, ids, nids, cap, depth + 1);
+      return;
+    }
+  }
+  int body = lit >= 0 ? nt_ref(nt, lit, "body") : -1;
+  if (body >= 0 && !nt_int(nt, body, "ie_rself_lit", 0) && ie_rself_use(c, body, 0, 0)) {
+    if (!*esc) *esc = ie_blk_escape_table(c);
+    if (lit == n || ie_call_keeps_block(c, n, *esc, rcls)) {
+      /* (said of the call too, as ie_rself_mark_literals does: the literal it stands in leaves this one its own self) */
+      if (lit != n && nt_ref(nt, n, "receiver") >= 0 && !is_new_name(nt_str(nt, n, "name"))) nt_node_set_int((NodeTable *)nt, n, "ie_kept_block", 1);
+      SP_VEC_ENSURE(*ids, *cap, *nids + 1, 8);
+      (*ids)[(*nids)++] = lit;
+    }
+  }
+  for (int i = 0, nr = nt_num_refs(nt, n); i < nr; i++) ie_kept_literals(c, nt_ref_at(nt, n, i), rcls, esc, ids, nids, cap, depth + 1);
+  for (int i = 0, na = nt_num_arrs(nt, n); i < na; i++) {
+    int m = 0; const int *el = nt_arr_at(nt, n, i, &m);
+    for (int j = 0; j < m; j++) ie_kept_literals(c, el[j], rcls, esc, ids, nids, cap, depth + 1);
+  }
+}
+/* See analyze_internal.h. */
+void ie_rself_mark_spliced(Compiler *c, int body, const char *rcls) {
+  const NodeTable *nt = c->nt;
+  if (c->an.ie_rself_done) return;
+  int handed = 0;
+  for (int w = 0; w < 2 && !handed; w++)
+    for (int id = an_calls_named_first(c, w ? "instance_exec" : "instance_eval"); id >= 0 && !handed; id = an_calls_named_next(id)) {
+      int blk = nt_kind(nt, id) == NK_CallNode ? nt_ref(nt, id, "block") : -1;
+      handed = blk >= 0 && nt_kind(nt, blk) == NK_BlockArgumentNode;
+    }
+  if (!handed) return;
+  unsigned char *esc = NULL;
+  int *ids = NULL, n = 0, cap = 0;
+  ie_kept_literals(c, body, rcls, &esc, &ids, &n, &cap, 0);
+  /* (an inner one ahead of the one it stands in, which can take a self only where those in it have theirs) */
+  for (int i = n - 1; i >= 0; i--) if (!nt_int(nt, nt_ref(nt, ids[i], "body"), "ie_rself_lit", 0)) ie_rself_literal(c, ids[i]);
+  free(ids);
+  free(esc);
+}
 /* See analyze_internal.h. */
 void ie_rself_mark_mm_literals(Compiler *c) {
   const NodeTable *nt = c->nt;
