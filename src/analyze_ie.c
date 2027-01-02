@@ -160,7 +160,9 @@ static int ie_self_call_names(Compiler *c, int node, const char **names, int *no
     int r = nt_ref(nt, node, "receiver");
     const char *nm = nt_str(nt, node, "name");
     int self_call = r < 0 || nt_kind(nt, r) == NK_SelfNode;
-    if (nm && self_call) {
+    /* (the arm a split put beside a call, `self.instance_of?(Proxy) ? method_missing(:state) : state`, is for a class that
+       has no such name: a self that answers the call need not have a method_missing) */
+    if (nm && self_call && !nt_int(nt, node, "mm_arm", 0)) {
       int seen = 0;
       for (int i = 0; i < n; i++) if (sp_streq(names[i], nm)) seen = 1;
       if (!seen && n < max) { if (nodes) nodes[n] = node; names[n++] = nm; }

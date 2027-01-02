@@ -81815,6 +81815,7 @@ static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, con
   if (vpred >= 0) {
     int mr = mm_recv_clone(nt, id, r, hold, held, clones, ncl);
     int mm = mm_call(c, nt, id, mr, nm, mm_copy(c, nt, a), mm_copy(c, nt, blk), s->why);
+    nt_node_set_int(nt, mm, "mm_arm", 1);
     replacement = mm_if_call(nt, id, vpred, mm, replacement, &es);
   }
   if (pred >= 0) {
@@ -81825,6 +81826,7 @@ static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, con
       nt_node_set_ref(nt, id, "block", -1);
       if (blk < mp->n0) mp->parent[blk] = mm;
     }
+    nt_node_set_int(nt, mm, "mm_arm", 1);
     replacement = mm_if_call(nt, id, pred, mm, replacement, es < 0 ? &es : NULL);
     /* (typed boxed where its arms only raise: infer_if_unless; so is a root method's, whose copy for a module
        Object includes has a self of the module's, which neither arm answers) */
@@ -81863,6 +81865,7 @@ static int mm_build_split_expr(Compiler *c, MmPass *mp, MmSite *s, int hold, con
     int mm = mm_call(c, nt, id, mr, nm, mm_copy(c, nt, a), mm_copy(c, nt, blk), s->why);
     /* (a class with no hook raises for the call as written, cls_value_raise_name, as mm_retarget_class_call's) */
     nt_pass_flag_set(nt, mm, NT_PF_MM_SPLIT);
+    nt_node_set_int(nt, mm, "mm_arm", 1);
     replacement = mm_if_call(nt, id, q, mm, replacement, es < 0 ? &es : NULL);
   }
   if (str_pred >= 0) {
